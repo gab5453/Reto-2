@@ -6,15 +6,22 @@ import { buildSchema, parse, validate } from 'graphql';
 /**
  * La web contra el contrato GraphQL (V2.17, D51). La web no genera tipos del esquema: cada operación de
  * `ecoairlines-web/src/api/operations.ts` y `admin.ts` escribe su documento a mano. Esta prueba ejecuta TODAS esas funciones
- * con `fetch` interceptado y valida cada documento enviado contra `contract/gateway.graphql` (campos, argumentos, tipos de
- * las variables). Así un cambio del contrato que rompa la web falla aquí y no en el navegador.
+ * con `fetch` interceptado y valida cada documento enviado contra el contrato de SU BFF (BFF-3, D58): `operations.ts` contra
+ * `contract/bff-web.graphql` por `/api/bff/web/graphql` y `admin.ts` contra `contract/bff-admin.graphql` por
+ * `/api/bff/admin/graphql` (campos, argumentos, tipos de las variables). Así un cambio del contrato que rompa la web falla aquí
+ * y no en el navegador.
  *
  * Además verifica la regla de la fase: la web solo llama al GraphQL del gateway y a la Payment API (ningún `fetch` fuera de
  * `api/client.ts` y `api/payments.ts`, ninguna URL REST del sistema).
  */
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const WEB = join(ROOT, 'ecoairlines-web', 'src');
-const schema = buildSchema(readFileSync(join(ROOT, 'contract', 'gateway.graphql'), 'utf8'));
+const schemaOf = (name: string) => buildSchema(readFileSync(join(ROOT, 'contract', name), 'utf8'));
+/** Cada parte de la web, su BFF: contrato y ruta. */
+const BFF_OF = {
+  'api/operations.ts': { schema: schemaOf('bff-web.graphql'), path: '/api/bff/web/graphql' },
+  'api/admin.ts': { schema: schemaOf('bff-admin.graphql'), path: '/api/bff/admin/graphql' },
+} as const;
 
 type Sent = { url: string; body?: string; headers: Record<string, string> };
 const sent: Sent[] = [];
@@ -47,13 +54,14 @@ async function documentsOf(path: string) {
   return { functions: functions.map(([name]) => name), documents };
 }
 
-describe('la web usa solo el contrato GraphQL del gateway', () => {
-  it.each(['api/operations.ts', 'api/admin.ts'])('★ cada operación de %s es un documento válido contra gateway.graphql', async (path) => {
+describe('la web usa solo el contrato GraphQL de sus BFF', () => {
+  it.each(Object.keys(BFF_OF) as (keyof typeof BFF_OF)[])('★ cada operación de %s va a SU BFF y es un documento válido contra su contrato', async (path) => {
+    const { schema, path: bffPath } = BFF_OF[path];
     const { functions, documents } = await documentsOf(path);
     // Cada función exportada envió exactamente un documento.
     expect(documents.map((d) => d.name).sort()).toEqual(functions.sort());
     for (const { name, query, url } of documents) {
-      expect(url, name).toMatch(/\/api\/graphql$/);
+      expect(new URL(url).pathname, name).toBe(bffPath);
       const errors = validate(schema, parse(query)).map((error) => error.message);
       expect(errors, `${name}:\n${query}`).toEqual([]);
     }
@@ -72,7 +80,7 @@ describe('la web usa solo el contrato GraphQL del gateway', () => {
     // El número y el CVV viajan solo al tokenizar; la autorización lleva el token de la tarjeta.
     expect(calls[0].body).toContain('4242424242424242');
     expect(calls[1].body).not.toContain('4242424242424242');
-    const graphqlBodies = sent.filter((call) => call.url.endsWith('/api/graphql')).map((call) => call.body ?? '');
+    const graphqlBodies = sent.filter((call) => /\/api\/bff\/(web|admin)\/graphql$/.test(call.url)).map((call) => call.body ?? '');
     expect(graphqlBodies.some((body) => body.includes('4242424242424242'))).toBe(false);
   });
 

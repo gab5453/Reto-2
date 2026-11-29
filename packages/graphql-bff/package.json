@@ -1,0 +1,35 @@
+{
+  "name": "@ecoairlines/graphql-bff",
+  "version": "1.0.0",
+  "description": "Motor común de los BFF GraphQL (PLAN/PLAN_RETO3_BFF.md, BFF-1): contexto y cliente hacia los MS de respuesta, directivas @auth/@public/@constraint/@idempotent, errores ProblemDetails, límites de profundidad y complejidad, escalares, mappers REST↔GraphQL, suscripciones y el servidor Apollo. Lo usan bff-web y bff-admin; cada uno pone su contrato, su rol y sus resolvers.",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js",
+    "./*": "./dist/*"
+  },
+  "dependencies": {
+    "@apollo/server": "5.5.1",
+    "@as-integrations/express5": "1.1.2",
+    "@ecoairlines/shared": "1.0.0",
+    "@graphql-tools/merge": "9.2.8",
+    "@graphql-tools/schema": "10.1.5",
+    "@graphql-tools/utils": "12.1.0",
+    "@nestjs/apollo": "14.2.0",
+    "@nestjs/common": "12.3.2",
+    "@nestjs/core": "12.3.2",
+    "@nestjs/graphql": "14.2.0",
+    "@nestjs/platform-express": "12.3.2",
+    "express": "5.2.1",
+    "graphql": "16.14.2",
+    "graphql-query-complexity": "2.0.0",
+    "helmet": "^8.3.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.1"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^24.0.0"
+  }
+}

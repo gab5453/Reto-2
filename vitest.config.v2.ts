@@ -16,6 +16,9 @@ export default defineConfig({
     alias: [
       { find: /^@ecoairlines\/shared$/, replacement: resolve(ROOT, 'packages/shared/src/index.ts') },
       { find: /^@ecoairlines\/shared\/(.*)\.js$/, replacement: resolve(ROOT, 'packages/shared/src/$1.ts') },
+      // BFF-1: el motor común de los BFF GraphQL, también desde el código fuente.
+      { find: /^@ecoairlines\/graphql-bff$/, replacement: resolve(ROOT, 'packages/graphql-bff/src/index.ts') },
+      { find: /^@ecoairlines\/graphql-bff\/(.*)\.js$/, replacement: resolve(ROOT, 'packages/graphql-bff/src/$1.ts') },
       // graphql 16 publica una entrada ESM (`module`) y otra CJS (`main`). Node siempre usa la CJS (también Apollo y
       // @graphql-tools); vite tomaría la ESM para el código fuente y habría dos copias de graphql (V2.13, gateway).
       { find: /^graphql$/, replacement: resolve(ROOT, 'node_modules/graphql/index.js') },

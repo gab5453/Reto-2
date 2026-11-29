@@ -77,6 +77,7 @@ export const textoDe = async (page: Page, selector = 'main'): Promise<string> =>
 interface GqlError { message: string; extensions?: { code?: string } }
 export interface GqlRespuesta<T> { data?: T; errors?: GqlError[] }
 
+/** Prepara y limpia datos por `/api/graphql` A PROPÓSITO (se mantiene, D61): así el E2E también prueba su reparto entre los BFF. */
 export async function gql<T = Record<string, unknown>>(query: string, variables: Record<string, unknown> = {}, token?: string, correlationId?: string): Promise<GqlRespuesta<T>> {
   const response = await fetch(`${GATEWAY}/api/graphql`, {
     method: 'POST',

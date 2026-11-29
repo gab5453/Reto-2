@@ -4,18 +4,26 @@ import { fileURLToPath } from 'node:url';
 
 /**
  * Prueba de arquitectura del Reto 2 (V2.2). Verifica sobre el código fuente las reglas de CLAUDE.md y PLAN.md:
- * 1. Un servicio no importa código interno de otro: entre paquetes solo se importa `@ecoairlines/shared`.
- * 2. `packages/shared` no depende de ningún servicio.
+ * 1. Un servicio no importa código interno de otro: entre paquetes solo se importan las librerías (`@ecoairlines/shared` y,
+ *    en los BFF GraphQL, `@ecoairlines/graphql-bff`). Excepción: las pruebas del gateway levantan los BFF reales
+ *    (`services/bff/<bff>/src/app.ts`) para recorrer el camino completo.
+ * 2. Las librerías (`packages/shared`, `packages/graphql-bff`) no dependen de ningún servicio.
  * 3. Ningún paquete nuevo depende del monolito (`@ecoairlines/api|business|data-management|data-access`).
  * 4. Un MS.G nunca llama a otro MS.G (no nombra el host de otro `ms-g-*`).
  * 5. Hacia Booking solo hablan MS.G.Offers (stock gRPC), MS.G.Webhooks (entrega) y el ESB (entrada de eventos); el
  *    simulador de Booking queda fuera porque ES Booking.
  * 6. Un MS de respuesta solo habla con el ESB (V2.12, D43): no nombra el host de un MS.G ni usa gRPC, SOAP, RabbitMQ o una
  *    base de datos.
- * 7. El gateway solo habla con los MS de respuesta (V2.13, PLAN.md §4.4): no nombra al ESB (su URL ni sus rutas
- *    `/router`, `/sagas`, `/composition`) ni a un MS.G, ni usa gRPC, SOAP, RabbitMQ o una base de datos.
+ * 7. El gateway solo habla con los MS de respuesta y los BFF (V2.13, PLAN.md §4.4; D59): no nombra al ESB (su URL ni sus
+ *    rutas `/router`, `/sagas`, `/composition`) ni a un MS.G, ni usa gRPC, SOAP, RabbitMQ o una base de datos.
  * 8. Todo pool de PostgreSQL (`new pg.Pool(…)`) se protege con `guardPool` de la librería compartida: sin manejador de
  *    `'error'`, una conexión inactiva que PostgreSQL corta (se reinició la base) termina el proceso (hallazgo de E2E-1, 11/11).
+ * 9. El gateway no resuelve campos GraphQL (D59; Semana 8, §8.1: un gateway que agrega se vuelve un monolito): no usa Apollo,
+ *    `@nestjs/graphql` ni `@graphql-tools`. Solo enruta hacia los BFF.
+ * 10. Un BFF (y su librería `graphql-bff`) solo habla con los MS de respuesta (D59): no nombra al ESB ni a un MS.G, ni usa
+ *    gRPC, SOAP, RabbitMQ o una base de datos.
+ * 11. El BFF Móvil no carga GraphQL (D62): ni `graphql`, ni Apollo, ni la librería `graphql-bff`. Es REST para teléfonos de
+ *    gama baja; si cargara el motor de los BFF GraphQL perdería su razón de ser (memoria y peso).
  * Cada regla tiene además un caso sintético que comprueba que SÍ detecta la violación (para que no pase en vacío mientras
  * hay pocos servicios).
  */
@@ -24,12 +32,15 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 interface Workspace {
   name: string;
   dir: string;
-  kind: 'shared' | 'gestion' | 'respuesta' | 'externo' | 'esb' | 'gateway';
+  kind: 'shared' | 'libreria' | 'gestion' | 'respuesta' | 'externo' | 'bff' | 'esb' | 'gateway';
 }
 
 function workspaces(): Workspace[] {
-  const found: Workspace[] = [{ name: 'shared', dir: join(ROOT, 'packages', 'shared'), kind: 'shared' }];
-  for (const [group, kind] of [['gestion', 'gestion'], ['respuesta', 'respuesta'], ['externos', 'externo']] as const) {
+  const found: Workspace[] = [
+    { name: 'shared', dir: join(ROOT, 'packages', 'shared'), kind: 'shared' },
+    { name: 'graphql-bff', dir: join(ROOT, 'packages', 'graphql-bff'), kind: 'libreria' },
+  ];
+  for (const [group, kind] of [['gestion', 'gestion'], ['respuesta', 'respuesta'], ['externos', 'externo'], ['bff', 'bff']] as const) {
     const base = join(ROOT, 'services', group);
     if (!existsSync(base)) continue;
     for (const name of readdirSync(base)) if (statSync(join(base, name)).isDirectory()) found.push({ name, dir: join(base, name), kind });
@@ -58,18 +69,31 @@ export function importViolations(file: string, source: string, own: Workspace): 
   const errors: string[] = [];
   for (const [, specifier] of withoutComments(source).matchAll(IMPORT)) {
     if (MONOLITH.test(specifier)) errors.push(`${specifier}: depende del monolito`);
-    else if (specifier.startsWith('@ecoairlines/') && !/^@ecoairlines\/shared(\/|$)/.test(specifier)) {
-      errors.push(`${specifier}: importa otro servicio (solo se permite @ecoairlines/shared)`);
+    else if (specifier.startsWith('@ecoairlines/') && !allowedLibrary(specifier, file, own)) {
+      errors.push(`${specifier}: importa otro servicio (solo se permiten las librerías: @ecoairlines/shared y, en los BFF, @ecoairlines/graphql-bff)`);
     } else if (own.kind === 'shared' && specifier.startsWith('@ecoairlines/')) {
       errors.push(`${specifier}: la librería compartida no puede depender de un servicio`);
     } else if (specifier.startsWith('.')) {
       const target = resolve(dirname(file), specifier);
       // Excepción: las pruebas de un servicio (`<servicio>/test/`) pueden usar el código de pruebas compartido (`tests/support/`).
-      const sharedTestSupport = file.startsWith(join(own.dir, 'test') + sep) && target.startsWith(join(ROOT, 'tests', 'support') + sep);
-      if (!target.startsWith(own.dir + sep) && !sharedTestSupport) errors.push(`${specifier}: sale del paquete ${own.name} con una ruta relativa`);
+      const inTests = file.startsWith(join(own.dir, 'test') + sep);
+      const sharedTestSupport = inTests && target.startsWith(join(ROOT, 'tests', 'support') + sep);
+      // Excepción (BFF-1): las pruebas del gateway levantan los BFF reales, a través de su definición (`app.ts`).
+      const bffForGatewayTests = inTests && own.kind === 'gateway' && BFF_APP.test(target);
+      if (!target.startsWith(own.dir + sep) && !sharedTestSupport && !bffForGatewayTests) errors.push(`${specifier}: sale del paquete ${own.name} con una ruta relativa`);
     }
   }
   return errors;
+}
+
+/** `services/bff/<bff>/src/app.js`: la definición de un BFF (lo único que las pruebas del gateway importan de él). */
+const BFF_APP = /[\\/]services[\\/]bff[\\/][a-z-]+[\\/]src[\\/]app\.js$/;
+
+/** Regla 1: librerías que se pueden importar. `graphql-bff` solo en los BFF (y en las pruebas del gateway, que los levantan). */
+function allowedLibrary(specifier: string, file: string, own: Workspace): boolean {
+  if (/^@ecoairlines\/shared(\/|$)/.test(specifier)) return true;
+  if (!/^@ecoairlines\/graphql-bff(\/|$)/.test(specifier)) return false;
+  return own.kind === 'bff' || (own.kind === 'gateway' && file.startsWith(join(own.dir, 'test') + sep));
 }
 
 /** Regla 4: un MS.G no nombra el host de otro MS.G. */
@@ -96,11 +120,31 @@ export function responseViolations(source: string, own: Workspace): string[] {
   return [...new Set([...source.matchAll(RESPONSE_FORBIDDEN)].map(([match]) => match))].map((match) => `usa ${match}: un MS de respuesta solo habla con el ESB`);
 }
 
-/** Regla 7: el código (`src/`) del gateway solo llama a los 5 MS de respuesta (sin contar los comentarios). */
+/** Reglas 7 y 10: el código (`src/`) del gateway y de los BFF solo llama a los MS de respuesta (y el gateway, a los BFF). */
 const GATEWAY_FORBIDDEN = /\bms-g-[a-z-]+|\bESB_URL\b|\/\/esb[:/]|['"`]\/(?:router|sagas|composition)\/|['"](@grpc\/grpc-js|@grpc\/proto-loader|soap|amqplib|pg)['"]/g;
 export function gatewayViolations(source: string, own: Workspace): string[] {
   if (own.kind !== 'gateway') return [];
-  return [...new Set([...withoutComments(source).matchAll(GATEWAY_FORBIDDEN)].map(([match]) => match))].map((match) => `usa ${match}: el gateway solo habla con los MS de respuesta`);
+  return [...new Set([...withoutComments(source).matchAll(GATEWAY_FORBIDDEN)].map(([match]) => match))].map((match) => `usa ${match}: el gateway solo habla con los MS de respuesta y los BFF`);
+}
+
+/** Regla 9: el gateway no resuelve campos GraphQL (sin contar los comentarios): eso es de los BFF. */
+const GATEWAY_GRAPHQL_SERVER = /['"](@apollo\/server|@nestjs\/graphql|@nestjs\/apollo|@graphql-tools\/[a-z-]+)['"]/g;
+export function gatewayGraphqlViolations(source: string, own: Workspace): string[] {
+  if (own.kind !== 'gateway') return [];
+  return [...new Set([...withoutComments(source).matchAll(GATEWAY_GRAPHQL_SERVER)].map(([match]) => match))].map((match) => `usa ${match}: el gateway no resuelve GraphQL, solo enruta a los BFF`);
+}
+
+/** Regla 10: el código (`src/`) de un BFF y de la librería graphql-bff solo llama a los MS de respuesta. */
+export function bffViolations(source: string, own: Workspace): string[] {
+  if (own.kind !== 'bff' && own.kind !== 'libreria') return [];
+  return [...new Set([...withoutComments(source).matchAll(GATEWAY_FORBIDDEN)].map(([match]) => match))].map((match) => `usa ${match}: un BFF solo habla con los MS de respuesta`);
+}
+
+/** Regla 11: el código (`src/`) del BFF Móvil no carga GraphQL (sin contar los comentarios). */
+const GRAPHQL_RUNTIME = /['"](graphql|graphql-ws|@apollo\/[a-z-]+|@nestjs\/graphql|@nestjs\/apollo|@graphql-tools\/[a-z-]+|@ecoairlines\/graphql-bff(?:\/[^'"]*)?)['"]/g;
+export function movilViolations(source: string, own: Workspace): string[] {
+  if (own.kind !== 'bff' || own.name !== 'movil') return [];
+  return [...new Set([...withoutComments(source).matchAll(GRAPHQL_RUNTIME)].map(([, name]) => name))].map((name) => `usa ${name}: el BFF Móvil es REST y no carga GraphQL`);
 }
 
 /** Regla 5: referencias a la integración con Booking fuera de las tres piezas autorizadas. */
@@ -125,14 +169,19 @@ describe('arquitectura del Reto 2 (microservicios)', () => {
     expect(all.map((w) => w.name)).toEqual(expect.arrayContaining(['shared', 'booking-simulado']));
   });
 
+  it('encuentra los 3 BFF (2 GraphQL y el móvil REST) y la librería de los GraphQL (D58–D62)', () => {
+    expect(all.filter((w) => w.kind === 'bff').map((w) => w.name).sort()).toEqual(['admin', 'movil', 'web']);
+    expect(all.filter((w) => w.kind === 'libreria').map((w) => w.name)).toEqual(['graphql-bff']);
+  });
+
   it('encuentra los 5 MS de respuesta', () => {
     expect(all.filter((w) => w.kind === 'respuesta').map((w) => w.name).sort()).toEqual(['ms-admin', 'ms-clientes', 'ms-postventa', 'ms-reservas', 'ms-vuelos']);
   });
 
-  it.each(all.map((w) => [w.name, w] as const))('%s respeta las reglas 1 a 8', (_name, workspace) => {
+  it.each(all.map((w) => [w.name, w] as const))('%s respeta las reglas 1 a 11', (_name, workspace) => {
     const errors = sourceFiles(workspace.dir).flatMap((file) => {
       const source = readFileSync(file, 'utf8');
-      return [...importViolations(file, source, workspace), ...crossMsgViolations(source, workspace), ...bookingViolations(source, workspace), ...(file.includes(`${sep}src${sep}`) ? [...responseViolations(source, workspace), ...gatewayViolations(source, workspace), ...poolViolations(source)] : [])].map(
+      return [...importViolations(file, source, workspace), ...crossMsgViolations(source, workspace), ...bookingViolations(source, workspace), ...(file.includes(`${sep}src${sep}`) ? [...responseViolations(source, workspace), ...gatewayViolations(source, workspace), ...gatewayGraphqlViolations(source, workspace), ...bffViolations(source, workspace), ...movilViolations(source, workspace), ...poolViolations(source)] : [])].map(
         (error) => `${relative(ROOT, file)}: ${error}`,
       );
     });
@@ -194,6 +243,43 @@ describe('arquitectura del Reto 2 (microservicios)', () => {
       expect(gatewayViolations(`// nunca llama al ESB (/router/…)
 const x = 1;`, gateway)).toEqual([]);
       expect(gatewayViolations(`fetch('http://esb:8080/health')`, { ...gateway, kind: 'respuesta' })).toEqual([]);
+    });
+
+    it('regla 1: graphql-bff solo en los BFF; las pruebas del gateway pueden levantar los BFF', () => {
+      const web: Workspace = { name: 'web', dir: join(ROOT, 'services', 'bff', 'web'), kind: 'bff' };
+      const gateway: Workspace = { name: 'gateway', dir: join(ROOT, 'services', 'gateway'), kind: 'gateway' };
+      expect(importViolations(join(web.dir, 'src', 'x.ts'), `import { map } from '@ecoairlines/graphql-bff';`, web)).toEqual([]);
+      expect(importViolations(file, `import { map } from '@ecoairlines/graphql-bff';`, bookings)).toHaveLength(1);
+      expect(importViolations(join(gateway.dir, 'src', 'x.ts'), `import { map } from '@ecoairlines/graphql-bff';`, gateway)).toHaveLength(1);
+      expect(importViolations(join(gateway.dir, 'test', 'x.ts'), `import { BFF_WEB } from '../../bff/web/src/app.js';`, gateway)).toEqual([]);
+      expect(importViolations(join(gateway.dir, 'test', 'x.ts'), `import { webResolvers } from '../../bff/web/src/resolvers.js';`, gateway)).toHaveLength(1);
+      expect(importViolations(join(gateway.dir, 'src', 'x.ts'), `import { BFF_WEB } from '../../bff/web/src/app.js';`, gateway)).toHaveLength(1);
+    });
+
+    it('regla 9: el gateway no resuelve GraphQL', () => {
+      const gateway: Workspace = { name: 'gateway', dir: join(ROOT, 'services', 'gateway'), kind: 'gateway' };
+      expect(gatewayGraphqlViolations(`import { ApolloServer } from '@apollo/server';`, gateway)).toHaveLength(1);
+      expect(gatewayGraphqlViolations(`import { GraphQLModule } from '@nestjs/graphql';`, gateway)).toHaveLength(1);
+      expect(gatewayGraphqlViolations(`import { makeExecutableSchema } from '@graphql-tools/schema';`, gateway)).toHaveLength(1);
+      expect(gatewayGraphqlViolations(`import { parse } from 'graphql';`, gateway)).toEqual([]);
+      expect(gatewayGraphqlViolations(`import { GraphQLModule } from '@nestjs/graphql';`, { ...gateway, kind: 'bff' })).toEqual([]);
+    });
+
+    it('regla 10: un BFF solo habla con los MS de respuesta', () => {
+      const admin: Workspace = { name: 'admin', dir: join(ROOT, 'services', 'bff', 'admin'), kind: 'bff' };
+      expect(bffViolations(`fetch(process.env['ESB_URL'] + '/sagas/x')`, admin)).toHaveLength(2);
+      expect(bffViolations(`fetch('http://ms-g-bookings:8080/bookings')`, admin)).toHaveLength(1);
+      expect(bffViolations(`import pg from 'pg';`, { ...admin, kind: 'libreria' })).toHaveLength(1);
+      expect(bffViolations(`ms.call('MS.Admin', 'GET', '/ecoairlines/admin/roles')`, admin)).toEqual([]);
+    });
+
+    it('regla 11: el BFF Móvil no carga GraphQL (los BFF GraphQL sí pueden)', () => {
+      const movil: Workspace = { name: 'movil', dir: join(ROOT, 'services', 'bff', 'movil'), kind: 'bff' };
+      expect(movilViolations(`import { parse } from 'graphql';`, movil)).toHaveLength(1);
+      expect(movilViolations(`import { ApolloServer } from '@apollo/server';`, movil)).toHaveLength(1);
+      expect(movilViolations(`import { map } from '@ecoairlines/graphql-bff';\nimport { X } from '@ecoairlines/graphql-bff/upstream.js';`, movil)).toHaveLength(2);
+      expect(movilViolations(`import { Upstreams } from '@ecoairlines/shared/clients/response-services.js';`, movil)).toEqual([]);
+      expect(movilViolations(`import { parse } from 'graphql';`, { ...movil, name: 'web' })).toEqual([]);
     });
 
     it('regla 5: solo Offers, Webhooks y el ESB hablan con Booking', () => {

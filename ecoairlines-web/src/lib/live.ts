@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { openSubscription } from '../api/client';
+import { type Bff, openSubscription } from '../api/client';
 
 /**
  * Suscripciones GraphQL por WebSocket (PLAN_Telemetria_Asientos T-5, D-T13) con el protocolo `graphql-transport-ws` del gateway.
@@ -13,9 +13,10 @@ const RETRY_MS = 30_000;
 
 /**
  * Hook: mantiene una suscripción mientras el componente está montado y hay token. `onData` recibe cada envío del servidor.
- * Devuelve el estado de la conexión para que el componente decida si usa el refresco de respaldo.
+ * Devuelve el estado de la conexión para que el componente decida si usa el refresco de respaldo. `bff`: a qué BFF se conecta
+ * (las suscripciones del panel, `traceProgress` y `liveSystemMap`, son del BFF Admin).
  */
-export function useLiveSubscription<T>(token: string | null | undefined, query: string, variables: Record<string, unknown>, onData: (data: T) => void, enabled = true): LiveStatus {
+export function useLiveSubscription<T>(token: string | null | undefined, query: string, variables: Record<string, unknown>, onData: (data: T) => void, enabled = true, bff: Bff = 'web'): LiveStatus {
   const [status, setStatus] = useState<LiveStatus>('connecting');
   const handler = useRef(onData);
   useEffect(() => {
@@ -43,6 +44,7 @@ export function useLiveSubscription<T>(token: string | null | undefined, query: 
           },
         },
         () => !stopped && setStatus('live'),
+        bff,
       );
     };
     connect();
@@ -51,7 +53,7 @@ export function useLiveSubscription<T>(token: string | null | undefined, query: 
       window.clearTimeout(retry);
       close();
     };
-  }, [token, query, key, enabled]);
+  }, [token, query, key, enabled, bff]);
 
   if (!enabled) return 'off';
   return token ? status : 'fallback';

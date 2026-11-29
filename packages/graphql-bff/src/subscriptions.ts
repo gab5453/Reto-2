@@ -4,7 +4,7 @@ import type { GqlContext } from './context.js';
 import { bookingEvent } from './mappers.js';
 
 /**
- * Suscripción `bookingEvents` (D47, propuesta): el equivalente en tiempo real de los webhooks para la web. El gateway no
+ * Suscripción `bookingEvents` (D47, propuesta): el equivalente en tiempo real de los webhooks para la web. El BFF Web no
  * conoce el bus (solo habla con los MS de respuesta): **consulta el feed `GET /vuelos/eventos` de MS.Vuelos** con el token del
  * usuario cada `pollMs`, y el feed ya filtra por dueño (MS.G.Webhooks: un CLIENTE solo ve los eventos de sus reservas).
  *

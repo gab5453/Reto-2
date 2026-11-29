@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CD-1 (Informacion_General/Pruebas.md §10, opción B): despliega en la VM una versión EXACTA con las imágenes que compiló GitHub
 # Actions (imagenes-v2.yml, solo después de una CI en verde). La VM no compila: descarga y recrea (`pull` + `up -d`), unos
-# minutos en lugar de los ~15–20 de compilar las 18 imágenes. Al final corre la prueba de humo (solo lectura).
+# minutos en lugar de los ~15–20 de compilar las 21 imágenes. Al final corre la prueba de humo (solo lectura).
 # Se ejecuta desde la raíz del repositorio (Git Bash en Windows):
 #   bash scripts/cloud/desplegar-imagenes.sh <host> <commit>            p. ej. ... ecoairlines-reto2.northcentralus.cloudapp.azure.com 4452135
 # Volver a la versión anterior = desplegar su commit. Lo ejecuta el responsable (aprobación manual del despliegue).
@@ -17,8 +17,8 @@ OWNER="${GHCR_OWNER:-gab5453}"
 SHA="$(git rev-parse --verify "$COMMIT^{commit}")"
 echo "Versión: $SHA ($(git log -1 --format=%s "$SHA"))"
 
-# Antes de tocar la VM: ¿están las 18 imágenes de ese commit? (si la CI o imagenes-v2 no terminaron, aquí se detiene).
-SERVICIOS="esb gateway payment-api booking-simulado ms-g-identity ms-g-schedule ms-g-offers ms-g-bookings ms-g-check-in ms-g-post-sale ms-g-flight-status ms-g-webhooks ms-g-customers ms-vuelos ms-reservas ms-postventa ms-clientes ms-admin"
+# Antes de tocar la VM: ¿están las 21 imágenes de ese commit? (si la CI o imagenes-v2 no terminaron, aquí se detiene).
+SERVICIOS="esb gateway bff-web bff-admin bff-movil payment-api booking-simulado ms-g-identity ms-g-schedule ms-g-offers ms-g-bookings ms-g-check-in ms-g-post-sale ms-g-flight-status ms-g-webhooks ms-g-customers ms-vuelos ms-reservas ms-postventa ms-clientes ms-admin"
 faltan=""
 for s in $SERVICIOS; do
   docker manifest inspect "ghcr.io/$OWNER/ecoairlines-$s:$SHA-arm64" >/dev/null 2>&1 || faltan="$faltan $s"

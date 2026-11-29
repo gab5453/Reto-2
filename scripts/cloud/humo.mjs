@@ -31,10 +31,20 @@ const pruebas = [
     const r = await fetch(`${BASE}/api/v2/vuelos/flights/${segmento.flightNumber}/status?date=${fecha}`, { headers: headers() });
     if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
   }],
-  ['GraphQL de la web (aeropuertos)', async () => {
-    const r = await fetch(`${BASE}/api/graphql`, { method: 'POST', headers: headers({ 'content-type': 'application/json' }), body: JSON.stringify({ query: '{ airports { code } }' }) });
+  // BFF-1 (D58–D61): la ruta que usa la web publicada (repartida por el gateway) y las de los dos BFF.
+  ...['/api/graphql', '/api/bff/web/graphql', '/api/bff/admin/graphql'].map((path) => [
+    `GraphQL ${path} (aeropuertos)`,
+    async () => {
+      const r = await fetch(`${BASE}${path}`, { method: 'POST', headers: headers({ 'content-type': 'application/json' }), body: JSON.stringify({ query: '{ airports { code } }' }) });
+      const body = await r.json();
+      if (r.status !== 200 || body.errors?.length || !body.data?.airports?.length) throw new Error(`HTTP ${r.status} ${JSON.stringify(body.errors?.[0]?.extensions?.code ?? '')}`);
+    },
+  ]),
+  // BFF-2 (D62): el REST de la app móvil (público solo el catálogo de aeropuertos).
+  ['BFF Móvil /api/bff/movil/aeropuertos', async () => {
+    const r = await fetch(`${BASE}/api/bff/movil/aeropuertos`, { headers: headers() });
     const body = await r.json();
-    if (r.status !== 200 || body.errors?.length || !body.data?.airports?.length) throw new Error(`HTTP ${r.status} ${JSON.stringify(body.errors?.[0]?.extensions?.code ?? '')}`);
+    if (r.status !== 200 || !Array.isArray(body) || !body.length || !body[0].codigo) throw new Error(`HTTP ${r.status} ${JSON.stringify(body?.code ?? '')}`);
   }],
 ];
 

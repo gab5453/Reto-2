@@ -1,6 +1,5 @@
 import { ProblemDetailsException, scopesOf, type TokenClaims, type TokenVerifier } from '@ecoairlines/shared';
-import type { ResponseService } from '../config.js';
-import type { Upstreams } from '../upstream.js';
+import type { ResponseService, Upstreams } from './upstream.js';
 import { forbidden, type Problem, problemError, unauthenticated } from './errors.js';
 
 /**
@@ -13,6 +12,8 @@ export interface GqlContext {
   claims?: TokenClaims;
   /** Por qué no hay usuario, para el error de `@auth`. */
   authProblem?: string;
+  /** El token es válido pero de otro rol que el de este BFF (D58): `@auth` responde FORBIDDEN. */
+  roleProblem?: string;
   fingerprint?: string;
   ip?: string;
   /** X-Correlation-Id de una suscripción (WebSocket): cada consulta al feed lo reutiliza. En HTTP lo da el middleware. */
@@ -20,8 +21,25 @@ export interface GqlContext {
   ms: MsClient;
 }
 
-/** Lee `Authorization: Bearer` (HTTP) o `authorization` de `connectionParams` (graphql-ws) y lo verifica con la JWKS. */
-export async function authenticateUser(authorization: string | undefined, verifier: TokenVerifier): Promise<Pick<GqlContext, 'token' | 'claims' | 'authProblem'>> {
+/** Rol que atiende cada BFF (D58): el Web solo clientes, el Admin solo administradores. */
+export type BffRole = 'CUSTOMER' | 'ADMIN';
+
+const ROLE_PROBLEM: Record<BffRole, string> = {
+  CUSTOMER: 'Este BFF es solo para clientes; el panel de administración usa /api/bff/admin/graphql.',
+  ADMIN: 'Este BFF es solo para administradores; los clientes usan /api/bff/web/graphql.',
+};
+
+/**
+ * Lee `Authorization: Bearer` (HTTP) o `authorization` de `connectionParams` (graphql-ws), lo verifica con la JWKS y, si el BFF
+ * tiene rol, comprueba que el usuario sea de ese rol.
+ */
+export async function authenticateUser(authorization: string | undefined, verifier: TokenVerifier, role?: BffRole): Promise<Pick<GqlContext, 'token' | 'claims' | 'authProblem' | 'roleProblem'>> {
+  const result = await verifyUser(authorization, verifier);
+  if (role && result.claims && result.claims.role !== role) return { ...result, roleProblem: ROLE_PROBLEM[role] };
+  return result;
+}
+
+async function verifyUser(authorization: string | undefined, verifier: TokenVerifier): Promise<Pick<GqlContext, 'token' | 'claims' | 'authProblem'>> {
   if (!authorization) return { authProblem: 'Se requiere un token de usuario (Authorization: Bearer).' };
   if (!authorization.startsWith('Bearer ') || !authorization.slice(7).trim()) return { authProblem: 'Authorization debe ser "Bearer <token>".' };
   const token = authorization.slice(7).trim();
@@ -41,6 +59,8 @@ export function requireUser(context: GqlContext, scopes: string[]): TokenClaims 
   const granted = scopesOf(context.claims);
   const missing = scopes.filter((scope) => !granted.includes(scope));
   if (missing.length) throw forbidden(`Falta el scope ${missing.join(' y ')}.`);
+  // Con los scopes completos, el rol decide (p. ej. un administrador tiene flights:read, pero sus reservas no son del BFF Web).
+  if (context.roleProblem) throw forbidden(context.roleProblem);
   return context.claims;
 }
 

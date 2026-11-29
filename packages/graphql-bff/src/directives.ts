@@ -17,7 +17,7 @@ import { type GqlContext, requireUser } from './context.js';
 import { invalidInput } from './errors.js';
 
 /**
- * Directivas de `gateway.graphql`:
+ * Directivas de los contratos GraphQL (`gateway.graphql` y sus subconjuntos `bff-web.graphql` y `bff-admin.graphql`):
  * - `@auth(scopes)`: token de usuario con TODOS los scopes (los valores del enum `Scope`, p. ej. `FLIGHTS_READ` = `flights:read`).
  * - `@public`: sin autenticación.
  * - `@constraint`: `pattern`, `minimum`, `maximum`, `minItems`, `maxItems` de argumentos y campos de input, validados antes del
@@ -119,6 +119,6 @@ export function applyDirectives(schema: GraphQLSchema): GraphQLSchema {
       return wrapped;
     },
   });
-  if (problems.length) throw new Error(`gateway.graphql no cumple sus reglas:\n - ${problems.join('\n - ')}`);
+  if (problems.length) throw new Error(`el contrato GraphQL no cumple sus reglas:\n - ${problems.join('\n - ')}`);
   return mapped;
 }

@@ -11,7 +11,8 @@
     "services/respuesta/*",
     "services/externos/*",
     "services/esb",
-    "services/gateway"
+    "services/gateway",
+    "services/bff/*"
   ],
   "scripts": {
     "build": "tsc -b",

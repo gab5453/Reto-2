@@ -4,9 +4,9 @@ import { GraphQLError } from 'graphql';
 import { type Client, createClient } from 'graphql-ws';
 import WebSocket from 'ws';
 import { tokens } from '../../../tests/support/response-service.js';
-import type { GqlContext } from '../src/graphql/context.js';
-import { journeyTopic, LiveTopics, systemMapTopic } from '../src/graphql/live-topics.js';
-import type { GatewayRuntime } from '../src/runtime.js';
+import type { GqlContext } from '@ecoairlines/graphql-bff';
+import { journeyTopic, LiveTopics, systemMapTopic } from '@ecoairlines/graphql-bff';
+import type { BffRuntime } from '@ecoairlines/graphql-bff';
 import { createGatewayApp, type FakeServices, problem, resetFakeServices, startFakeServices, stopFakeServices } from './support.js';
 
 /**
@@ -103,7 +103,7 @@ describe('LiveTopics (sondeo compartido)', () => {
 describe('por WebSocket (graphql-ws)', () => {
   let fakes: FakeServices;
   let app: NestExpressApplication;
-  let runtime: GatewayRuntime;
+  let adminBff: BffRuntime;
   let url: string;
   const clients: Client[] = [];
   const connect = (authorization: string) => {
@@ -137,7 +137,7 @@ describe('por WebSocket (graphql-ws)', () => {
 
   beforeAll(async () => {
     fakes = await startFakeServices();
-    ({ app, runtime } = await createGatewayApp(fakes, { LIVE_TRACE_POLL_MS: '40', LIVE_MAP_POLL_MS: '40' }, true));
+    ({ app, bffs: { admin: { runtime: adminBff } } } = await createGatewayApp(fakes, { LIVE_TRACE_POLL_MS: '40', LIVE_MAP_POLL_MS: '40' }, true));
     url = `ws://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}/api/graphql`;
   });
   afterAll(async () => {
@@ -159,15 +159,17 @@ describe('por WebSocket (graphql-ws)', () => {
     fakes['MS.Admin'].on('GET', '/api/v2/ecoairlines/admin/telemetry/system-map', { body: map(7) });
     const live = await receive(connect(tokens.admin()), 'subscription { liveSystemMap { edges { from to requestsPerMinute } } }', 1);
     expect(live.events[0]['data']['liveSystemMap']['edges']).toEqual([{ from: 'gateway', to: 'ms-reservas', requestsPerMinute: 7 }]);
-    // Al cerrar las suscripciones, el gateway deja de consultar.
+    // Al cerrar las suscripciones, el BFF Admin deja de consultar (el gateway solo une las conexiones).
     await wait(100);
-    expect(runtime.live.stats()).toEqual([]);
+    expect(adminBff.live.stats()).toEqual([]);
   });
 
-  it('solo administradores: un cliente recibe FORBIDDEN y no se consulta nada', async () => {
+  it('solo administradores: un cliente va a SU BFF (bff-web), donde el mapa en vivo no existe; no recibe nada y no se consulta nada', async () => {
     fakes['MS.Admin'].on('GET', '/api/v2/ecoairlines/admin/telemetry/system-map', { status: 500, body: problem(500, 'INTERNAL_ERROR', 'No debería llamarse.') });
     const denied = await receive(connect(tokens.customer()), 'subscription { liveSystemMap { windowMinutes } }', 1);
-    expect(denied.error?.[0]?.extensions?.code).toBe('FORBIDDEN');
+    // D58: el BFF Web no tiene campos del panel (antes, con un solo esquema, respondía FORBIDDEN).
+    expect(denied.events).toEqual([]);
+    expect(denied.error?.[0]?.message).toContain('liveSystemMap');
     expect(fakes['MS.Admin'].calls).toHaveLength(0);
   });
 });

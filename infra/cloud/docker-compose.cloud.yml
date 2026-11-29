@@ -81,8 +81,28 @@ services:
     environment:
       # Detrás de Caddy (un salto de confianza): la IP del cliente llega en X-Forwarded-For.
       TRUST_PROXY: "1"
-      GRAPHQL_INTROSPECTION: "false"
       CORS_ORIGINS: ${CORS_ORIGINS:-}
+
+  # BFF-1 (D59): los BFF GraphQL, sin introspección y con un tope de memoria de Node (la VM de 4 GiB usa swap; medido el 28/11:
+  # cada servicio Node usa 47–82 MB). Los alcanza solo el gateway (no tienen puertos públicos).
+  bff-web:
+    restart: unless-stopped
+    healthcheck: *arranque-lento
+    environment:
+      GRAPHQL_INTROSPECTION: "false"
+      NODE_OPTIONS: --max-old-space-size=192
+  bff-admin:
+    restart: unless-stopped
+    healthcheck: *arranque-lento
+    environment:
+      GRAPHQL_INTROSPECTION: "false"
+      NODE_OPTIONS: --max-old-space-size=192
+  # BFF-2 (D62): el BFF Móvil no carga Apollo (medido en local: ≈89 MB recién arrancado, contra ≈120 MB del BFF Web): tope menor.
+  bff-movil:
+    restart: unless-stopped
+    healthcheck: *arranque-lento
+    environment:
+      NODE_OPTIONS: --max-old-space-size=128
 
   # Grafana (D50): público en https://<dominio>/grafana/ con usuario y contraseña (sin acceso anónimo).
   grafana:

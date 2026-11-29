@@ -24,7 +24,8 @@ Guía de lo que está desplegado en Azure, cuánto cuesta y cómo encenderlo, ap
 | Contrato de Vuelos v2 (Booking) | `/api/v2/vuelos/...` |
 | Token OAuth2 del partner | `/api/v2/oauth2/token` (y el alias `/oauth2/token`, BKG-03) |
 | Health del nodo (lo que ve Booking) | `/api/v2/vuelos/health` |
-| GraphQL de la web | `/api/graphql` (suscripciones por `wss://.../api/graphql`) |
+| GraphQL de la web (BFF-3) | `/api/bff/web/graphql` (cliente) y `/api/bff/admin/graphql` (panel; suscripciones por `wss://`); `/api/graphql` se mantiene (D61) |
+| BFF Móvil (REST, app del Reto 3) | `/api/bff/movil/*` (p. ej. `/api/bff/movil/aeropuertos`) |
 | Swagger del contrato v2 | `/api/docs/` |
 | Eventos de Booking hacia nosotros (`payment.*`, `package.cancelled`) | `POST /integraciones/booking/eventos`, firmado con `X-Webhook-Signature` |
 | Payment API simulada (navegador con `pk_test_…`, ESB con `sk_test_…`; D49) | `/payment-api/...` (p. ej. `/payment-api/health`) |
@@ -58,7 +59,7 @@ flowchart LR
 
 - **Una sola VM** con el mismo `infra/docker-compose.yml` que se prueba en local, más el override
   `infra/cloud/docker-compose.cloud.yml` (Caddy, producción, sin el simulador de Booking, reinicio automático).
-- **26 contenedores:** caddy, payment-api, gateway, ms-vuelos, ms-reservas, ms-postventa, ms-clientes, ms-admin, esb, ms-g-identity,
+- **29 contenedores:** caddy, payment-api, gateway, bff-web, bff-admin, bff-movil, ms-vuelos, ms-reservas, ms-postventa, ms-clientes, ms-admin, esb, ms-g-identity,
   ms-g-schedule, ms-g-offers, ms-g-bookings, ms-g-check-in, ms-g-post-sale, ms-g-flight-status, ms-g-webhooks,
   ms-g-customers, postgres, rabbitmq, otel-collector, prometheus, alertmanager, loki, tempo, grafana. Usan ≈2,2 GiB + ≈0,9 GiB de swap
   de 3,8 GiB (medido el 02/11, poco después de compilar).
@@ -149,7 +150,7 @@ az consumption budget list --query "[].{nombre:name, monto:amount, gastado:curre
 # Ver el estado: "VM running" (cobra) o "VM deallocated" (no cobra la VM)
 az vm get-instance-view -g rg-ecoairlines-reto2 -n vm-ecoairlines-reto2 --query "instanceView.statuses[1].displayStatus" -o tsv
 
-# ENCENDER (~1 min). Los 26 contenedores arrancan solos (restart: unless-stopped); el sistema queda listo en ~2-3 min.
+# ENCENDER (~1 min). Los 29 contenedores arrancan solos (restart: unless-stopped); el sistema queda listo en ~2-3 min.
 # Tras varios días apagada, Ubuntu aplica parches y el sistema responde lento: encenderla al menos 1 h antes de probar con Booking.
 az vm start -g rg-ecoairlines-reto2 -n vm-ecoairlines-reto2
 
@@ -188,7 +189,7 @@ az vm auto-shutdown -g rg-ecoairlines-reto2 -n vm-ecoairlines-reto2 --off
 ssh -p 2222 azureuser@ecoairlines-reto2.northcentralus.cloudapp.azure.com
 cd ~/reto2/infra
 alias dc='docker compose -f docker-compose.yml -f cloud/docker-compose.cloud.yml --env-file cloud/.env'
-dc ps                      # estado de los 26 contenedores
+dc ps                      # estado de los 29 contenedores
 dc restart ms-g-offers     # reiniciar uno
 dc stop ms-admin           # detener uno (no ahorra dinero: la VM cobra igual)
 dc up -d                   # volver a levantar todo lo que falte

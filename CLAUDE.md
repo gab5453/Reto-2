@@ -11,7 +11,7 @@ administración, asistencia médica, pagos con tarjeta, observabilidad y PWA.
 2. Ubicar la fase en curso y trabajar **solo** en ella.
 3. Si una tarea contradice una decisión registrada, señalarlo y pedir confirmación antes de cambiarla.
 
-Los diagramas vigentes son `PLAN/modelo-conceptual-v5.png` y `PLAN/arquitectura-microservicios-v5.png` (04/11; se generan con `PLAN/scripts/*_v5.py`).
+Los diagramas vigentes son `PLAN/modelo-conceptual-v8.png` y `PLAN/arquitectura-microservicios-v8.png` (29/11, los 4 BFF; se generan con `PLAN/scripts/*_v8.py`; copia en `Informacion_General/`).
 
 ## Requisitos del ingeniero
 
@@ -133,6 +133,15 @@ Los diagramas vigentes son `PLAN/modelo-conceptual-v5.png` y `PLAN/arquitectura-
 - Gateway (V2.13): `http://localhost:8088` en el host (8080 dentro de Docker; Windows reserva el 8080): `/api/v2/vuelos/*`
   (REST del contrato v2), `/api/v2/oauth2/token` y `/oauth2/token`, `/api/graphql` (GraphQL y suscripciones graphql-ws) y
   `/api/docs` (Swagger). Solo llama a los 5 MS de respuesta, con el token del cliente (D46).
+- BFF (BFF-1 y BFF-2, D58–D62, `PLAN/PLAN_RETO3_BFF.md`): el gateway ya **no resuelve GraphQL**, solo lo enruta (HTTP y WebSocket):
+  `/api/bff/web/graphql` → **bff-web** (`services/bff/web`, local `5010`, solo CUSTOMER, `contract/bff-web.graphql`),
+  `/api/bff/admin/graphql` → **bff-admin** (`services/bff/admin`, local `5011`, solo ADMIN, `contract/bff-admin.graphql`), y
+  `/api/graphql` (se mantiene, D61) repartido entre los dos por los campos pedidos o el rol del token. El motor común está en
+  `packages/graphql-bff`; sus imágenes se construyen con `EXTRA_WORKSPACES=packages/graphql-bff`. Los contratos GraphQL de los BFF
+  se generan desde `gateway.graphql`: `node contract/tools/generar_bff_graphql.mjs` (no editarlos a mano).
+  `/api/bff/movil/*` → **bff-movil** (`services/bff/movil`, local `5012`, solo CUSTOMER, REST según `contract/bff-movil.openapi.yaml`):
+  **no carga GraphQL** (regla de arquitectura 11; plantilla de contrato de `shared/respuesta`); el gateway le aplica tabla cerrada y
+  token en la puerta. El cliente de los MS de respuesta de todos los BFF está en `packages/shared` (`clients/response-services.ts`).
 - Nube (V2.14, D48): VM `vm-ecoairlines-reto2` (grupo `rg-ecoairlines-reto2`, North Central US), URL
   `https://ecoairlines-reto2.northcentralus.cloudapp.azure.com`. Desplegar: `bash scripts/cloud/desplegar.sh <host>`; horario:
   `bash scripts/cloud/publicar-horario.sh <host>`; SSH por el **2222**. Límite: **US$90** de crédito; **preguntar antes de crear
@@ -141,8 +150,9 @@ Los diagramas vigentes son `PLAN/modelo-conceptual-v5.png` y `PLAN/arquitectura-
   `sk_test_dev_solo_local_ecoairlines_0001`); en la nube, `/payment-api/` con claves propias. Prueba de PostgreSQL:
   `PAYMENT_TEST_DATABASE_URL=postgres://payment_svc:dev-payment@localhost:5432/payment`.
 - Web (V2.17, D51): `ecoairlines-web` (`npm run dev`, siempre en el **5173**: es el origen que permiten el gateway y la
-  Payment API). Solo habla con `/api/graphql` (`src/api/client.ts`) y con la Payment API (`src/api/payments.ts`);
-  `tests/arquitectura-v2/web-graphql.spec.ts` valida sus documentos contra `contract/gateway.graphql`.
+  Payment API). Solo habla con sus dos BFF (BFF-3: `src/api/client.ts`; `operations.ts` → `/api/bff/web/graphql`, `admin.ts` y
+  las suscripciones del panel → `/api/bff/admin/graphql`; origen en `VITE_GATEWAY_URL`) y con la Payment API (`src/api/payments.ts`);
+  `tests/arquitectura-v2/web-graphql.spec.ts` valida cada documento contra el contrato de SU BFF y que vaya a su ruta.
 - Nube (V2.20): la verificación de despliegue mira el log de `desplegar.sh`, no solo su salida; `CORS_ORIGINS` de `infra/cloud/.env` autoriza solo la web publicada.
 - PWA (V2.19, D52): el service worker solo existe en producción (`npm run build` + `npm run preview -- --port 5173 --strictPort`) y
   guarda solo la aplicación: **nunca agregar `runtimeCaching`**. Lo que se usa sin conexión va en `src/lib/offline-trips.ts`, con lo

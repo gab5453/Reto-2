@@ -1,0 +1,932 @@
+openapi: 3.0.3
+info:
+  title: BFF Móvil — EcoAirlines para la app React Native (REST compacto)
+  version: 1.0.0
+  license:
+    name: Uso académico — Integración de Sistemas (sin licencia de distribución)
+  description: |
+    **BFF Móvil** de EcoAirlines (Reto 2, fase BFF-0 de `PLAN/PLAN_RETO3_BFF.md`; decisión BFF-D2 = REST). Es el backend a la
+    medida de la app móvil del Reto 3 (React Native + Expo) para **clientes en teléfonos de gama baja**. Corre en su propio
+    contenedor (`bff-movil`, BFF-D1); el gateway le enruta `/api/bff/movil/*` y él llama **solo** a los MS de respuesta
+    (nunca al ESB ni a un MS.G).
+
+    ### Qué lo diferencia del BFF Web (`bff-web.graphql`)
+    1. **Menos viajes de red:** las vistas agregan en el servidor lo que la web arma con varias consultas
+       (`GET /mis-reservas` = reservas + hora de salida + estado del vuelo; `GET /reservas/{id}/voucher` = reserva + pases).
+    2. **Respuestas recortadas:** una oferta trae precio total, horario, escalas, cabina y cupos; no trae la matriz de precios
+       por tipo de pasajero, las reglas de equipaje ni el detalle interno de cada segmento. Medido en BFF-2
+       (`tests/arquitectura-v2/bff-movil-tamano.spec.ts`, mismos datos): una búsqueda de ida y vuelta con 12 ofertas pesa
+       13 KB (0,7 KB con gzip) contra 66 KB (2,5 KB) de la web; el voucher, 0,7 KB contra 6,6 KB en 2 peticiones.
+    3. **Sin WebSocket:** la app consulta de nuevo (sondeo de 12 s, guía del Reto 3).
+    4. **REST simple:** rutas fijas y JSON; la app no necesita una biblioteca de GraphQL.
+
+    ### Lo que NO hace
+    No tiene reglas de negocio ni datos propios: los precios, cupos, reglas de cancelación, check-in y sagas siguen en los MS de
+    gestión y en el ESB. **No recibe tarjetas:** la app las envía a la Payment API (`/payment-api/`, clave pública), que devuelve
+    el `paymentReference` (igual que la web, D7 y D28). No expone funciones de administración (están en `bff-admin.graphql`).
+
+    ### Seguridad (D22, D29, D46)
+    - `POST /sesion`, `POST /registro` y `GET /aeropuertos` son públicos; el resto exige `Authorization: Bearer <token>` de
+      **usuario** con rol **CLIENTE** emitido por MS.G.Identity (se verifica con su JWKS, primero en el gateway y otra vez en el
+      BFF). Sin token, con uno inválido o vencido, o con un token de servicio: `401 UNAUTHORIZED`. Un token de ADMIN o de
+      partner: `403 FORBIDDEN`. El dueño es siempre el `sub` del token: ninguna entrada acepta un dueño; una reserva ajena responde `404`.
+    - El token se reenvía al MS de respuesta, que lo vuelve a verificar (defensa en profundidad).
+
+    ### Cabeceras
+    - `X-Correlation-Id`: si no llega, el gateway lo crea; **nunca se cambia** y se devuelve en cada respuesta y error.
+    - `Idempotency-Key` (UUID): **obligatoria** en `POST /holds`, `POST /reservas`, `POST /reservas/{id}/check-in` y
+      `POST /reservas/{id}/cancelar`. Misma clave y mismo cuerpo → misma respuesta (`Idempotent-Replayed: true`); otro cuerpo →
+      `409 IDEMPOTENCY_KEY_REUSED`. 24 h. La app la genera una vez por intento y la reutiliza en los reintentos.
+    - `X-Device-Fingerprint`: obligatoria en `POST /vuelos/buscar` (límite de búsquedas por dispositivo).
+
+    ### Errores
+    `ProblemDetails` del contrato v2 (`application/problem+json`) con su `code` estable, tal como lo devuelve el MS de respuesta.
+    La app muestra `detail` y decide por `code`, nunca por el número HTTP.
+
+    ### Nombres
+    Las vistas propias del BFF usan nombres en español (`origen`, `salida`, `total`…). Lo que solo se reenvía (pasajeros, login,
+    registro y errores) **referencia** los contratos existentes, sin copiarlos.
+servers:
+  - url: https://ecoairlines-reto2.northcentralus.cloudapp.azure.com/api/bff/movil
+    description: Nube (Azure, a través de Caddy y el gateway)
+  - url: http://localhost:8088/api/bff/movil
+    description: Local (gateway en Docker)
+tags:
+  - name: Sesión
+    description: Iniciar sesión y registrarse (solo CLIENTE)
+  - name: Catálogo
+    description: Aeropuertos y búsqueda de vuelos
+  - name: Reserva
+    description: Retener la oferta y crear la reserva
+  - name: Mis reservas
+    description: Lista, voucher, check-in y cancelación
+security:
+  - UserJwt: []
+
+paths:
+  /sesion:
+    post:
+      tags: [Sesión]
+      operationId: iniciarSesion
+      summary: Iniciar sesión (solo CLIENTE)
+      description: "→ MS.Clientes `login`. Un usuario ADMIN recibe `403 FORBIDDEN`: el panel es del BFF Admin."
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './ms-g-identity.openapi.yaml#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/Sesion'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+
+  /registro:
+    post:
+      tags: [Sesión]
+      operationId: registrarse
+      summary: Crear una cuenta (siempre CLIENTE) e iniciar sesión
+      description: "→ MS.Clientes `register`."
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './ms-g-identity.openapi.yaml#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          $ref: '#/components/responses/Sesion'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+
+  /aeropuertos:
+    get:
+      tags: [Catálogo]
+      operationId: listarAeropuertos
+      summary: Aeropuertos activos, para los selectores de origen y destino
+      description: "→ MS.Vuelos `listAirports`, recortado a los activos y a código, ciudad y país."
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Aeropuertos activos, ordenados por ciudad
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Aeropuerto'
+        '429':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+
+  /vuelos/buscar:
+    post:
+      tags: [Catálogo]
+      operationId: buscarVuelos
+      summary: Buscar vuelos (solo ida, o ida y vuelta)
+      description: |
+        → MS.Vuelos `searchFlights`. El BFF arma la búsqueda del contrato (uno o dos itinerarios) y recorta cada oferta a lo que
+        la app muestra. Solo aparecen las cabinas con cupos (`cupos > 0`).
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - $ref: '#/components/parameters/DeviceFingerprint'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BusquedaRequest'
+      responses:
+        '200':
+          description: Ofertas encontradas (lista vacía si no hay)
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusquedaResponse'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+
+  /holds:
+    post:
+      tags: [Reserva]
+      operationId: retenerOferta
+      summary: Retener la oferta elegida (congela precio y cupos por unos minutos)
+      description: "→ MS.Reservas `createHold`."
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HoldRequest'
+      responses:
+        '201':
+          description: Oferta retenida
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Hold'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '410':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+
+  /reservas:
+    post:
+      tags: [Reserva]
+      operationId: crearReserva
+      summary: Crear la reserva (una sola, atómica) con el pago ya autorizado en la Payment API
+      description: |
+        → MS.Reservas `createWebBooking` (misma saga que la web: canal propio, el ESB captura el pago). Responde `201` si la reserva
+        quedó confirmada, o `202` si sigue en curso (`estado = TICKET_ISSUING`): la app la verá actualizada en `GET /mis-reservas`.
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReservaRequest'
+      responses:
+        '201':
+          $ref: '#/components/responses/ReservaCreada'
+        '202':
+          $ref: '#/components/responses/ReservaCreada'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '410':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+
+  /mis-reservas:
+    get:
+      tags: [Mis reservas]
+      operationId: listarMisReservas
+      summary: Mis reservas, con la hora de salida y el estado del vuelo en una sola respuesta
+      description: |
+        Agregación: MS.Reservas `listBookings` + `getBooking` (hora de salida del primer tramo) + MS.Vuelos `getFlightStatus` (solo
+        de las reservas con salida futura). Si el estado de un vuelo no se puede obtener, `vuelo` llega `null` y la reserva se
+        muestra igual (no falla la lista). Página corta (máximo 20) para no cargar de más al teléfono.
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - name: limite
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 20
+            default: 10
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Página de reservas (dentro de la página, de la salida más próxima a la más lejana; sin salida conocida, al final)
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MisReservasPage'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+
+  /reservas/{bookingId}/voucher:
+    get:
+      tags: [Mis reservas]
+      operationId: obtenerVoucher
+      summary: Voucher de la reserva (PNR, pasajeros, tramos y, tras el check-in, los pases con su código de barras)
+      description: "Agregación: MS.Reservas `getBooking` + `listBoardingPasses`. Antes del check-in, `pases` llega vacío."
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - $ref: '#/components/parameters/BookingId'
+      responses:
+        '200':
+          description: Voucher
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Voucher'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+
+  /reservas/{bookingId}/check-in:
+    post:
+      tags: [Mis reservas]
+      operationId: hacerCheckIn
+      summary: Check-in de toda la reserva (48 h antes; asiento automático a quien no tiene)
+      description: "→ MS.Reservas `checkIn`. Devuelve el voucher ya con los pases."
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/BookingId'
+      responses:
+        '200':
+          description: Check-in hecho
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Voucher'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+
+  /reservas/{bookingId}/cotizacion-cancelacion:
+    get:
+      tags: [Mis reservas]
+      operationId: cotizarCancelacion
+      summary: Cuánto se reembolsa si se cancela ahora (la cotización vence en unos minutos)
+      description: "→ MS.Postventa `getCancellationQuote`. Si no se puede cancelar, responde el `409` del backend (p. ej. `CUTOFF_PASSED`)."
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - $ref: '#/components/parameters/BookingId'
+      responses:
+        '200':
+          description: Cotización
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cotizacion'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+
+  /reservas/{bookingId}/cancelar:
+    post:
+      tags: [Mis reservas]
+      operationId: cancelarReserva
+      summary: Cancelar con una cotización vigente
+      description: "→ MS.Postventa `cancelBooking`, siempre con `reasonCode = CUSTOMER_REQUEST` (lo pone el BFF, no la app)."
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/BookingId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelarRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/Cancelada'
+        '202':
+          $ref: '#/components/responses/Cancelada'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '410':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+
+components:
+  securitySchemes:
+    UserJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token de usuario (RS256, MS.G.Identity) con rol CLIENTE.
+
+  parameters:
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: Id del proceso; si no llega lo crea el gateway. Nunca se cambia.
+      schema:
+        type: string
+        maxLength: 128
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Una por intento de la operación; se reutiliza en los reintentos (24 h).
+      schema:
+        type: string
+        format: uuid
+    DeviceFingerprint:
+      name: X-Device-Fingerprint
+      in: header
+      required: true
+      description: Identificador estable del dispositivo (límite de búsquedas).
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+    BookingId:
+      name: bookingId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  headers:
+    CorrelationId:
+      description: El X-Correlation-Id del proceso.
+      schema:
+        type: string
+
+  responses:
+    Problem:
+      description: Error en el formato ProblemDetails del contrato v2 (con su `code` estable)
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: './vuelos-openapi-v2.yaml#/components/schemas/ProblemDetails'
+    Sesion:
+      description: Sesión iniciada
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Sesion'
+    ReservaCreada:
+      description: Reserva creada (201) o en curso (202)
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ReservaCreada'
+    Cancelada:
+      description: Reserva cancelada (200) o cancelación en curso (202)
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Cancelacion'
+
+  schemas:
+    Dinero:
+      type: object
+      description: Importe como texto decimal (nunca número de punto flotante), igual que el contrato v2.
+      required: [moneda, total]
+      additionalProperties: false
+      properties:
+        moneda:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          example: USD
+        total:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '119.50'
+
+    Sesion:
+      type: object
+      required: [token, expiraEn, usuario]
+      additionalProperties: false
+      properties:
+        token:
+          type: string
+          description: "Token de usuario; se envía como `Authorization: Bearer <token>`. La app no lo guarda en logs."
+        expiraEn:
+          type: integer
+          description: Segundos de validez.
+        usuario:
+          type: object
+          required: [nombre, email]
+          additionalProperties: false
+          properties:
+            nombre:
+              type: string
+            email:
+              type: string
+
+    Aeropuerto:
+      type: object
+      required: [codigo, ciudad, pais]
+      additionalProperties: false
+      properties:
+        codigo:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          example: UIO
+        ciudad:
+          type: string
+          example: Quito
+        pais:
+          type: string
+          example: EC
+
+    Pasajeros:
+      type: object
+      description: Al menos 1 adulto; infantes ≤ adultos; máximo 9 con asiento (reglas de Offers, el backend las valida).
+      required: [adultos]
+      additionalProperties: false
+      properties:
+        adultos:
+          type: integer
+          minimum: 1
+          maximum: 9
+        jovenes:
+          type: integer
+          minimum: 0
+          maximum: 8
+          default: 0
+        ninos:
+          type: integer
+          minimum: 0
+          maximum: 8
+          default: 0
+        infantes:
+          type: integer
+          minimum: 0
+          maximum: 9
+          default: 0
+
+    BusquedaRequest:
+      type: object
+      required: [origen, destino, fechaIda, pasajeros]
+      additionalProperties: false
+      properties:
+        origen:
+          type: string
+          pattern: '^[A-Z]{3}$'
+        destino:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          description: Distinto del origen.
+        fechaIda:
+          type: string
+          format: date
+        fechaRegreso:
+          type: string
+          format: date
+          description: Si llega, la búsqueda es de ida y vuelta.
+        pasajeros:
+          $ref: '#/components/schemas/Pasajeros'
+
+    BusquedaResponse:
+      type: object
+      required: [ofertas]
+      additionalProperties: false
+      properties:
+        ofertas:
+          type: array
+          items:
+            $ref: '#/components/schemas/Oferta'
+
+    Oferta:
+      type: object
+      required: [offerId, total, itinerarios]
+      additionalProperties: false
+      properties:
+        offerId:
+          type: string
+        total:
+          $ref: '#/components/schemas/Dinero'
+          description: Precio total de la tarifa más barata de cada itinerario, para todos los pasajeros.
+        itinerarios:
+          type: array
+          minItems: 1
+          maxItems: 2
+          items:
+            $ref: '#/components/schemas/Itinerario'
+
+    Itinerario:
+      type: object
+      required: [itineraryId, salida, llegada, escalas, duracionMinutos, vuelos, tarifas]
+      additionalProperties: false
+      properties:
+        itineraryId:
+          type: string
+        salida:
+          $ref: '#/components/schemas/Extremo'
+        llegada:
+          $ref: '#/components/schemas/Extremo'
+        escalas:
+          type: integer
+          minimum: 0
+        duracionMinutos:
+          type: integer
+        vuelos:
+          type: array
+          description: Números de vuelo, en orden (p. ej. `["EA102"]`).
+          items:
+            type: string
+        tarifas:
+          type: array
+          description: Solo las cabinas con cupos.
+          items:
+            $ref: '#/components/schemas/Tarifa'
+
+    Extremo:
+      type: object
+      required: [aeropuerto, hora]
+      additionalProperties: false
+      properties:
+        aeropuerto:
+          type: string
+          pattern: '^[A-Z]{3}$'
+        hora:
+          type: string
+          format: date-time
+          description: RFC 3339 con el desfase local del aeropuerto.
+
+    Tarifa:
+      type: object
+      required: [cabina, marca, total, cupos]
+      additionalProperties: false
+      properties:
+        cabina:
+          type: string
+          enum: [ECONOMY, PREMIUM_ECONOMY, BUSINESS, FIRST]
+        marca:
+          type: string
+          description: Familia tarifaria (Semilla, Brote, Bosque, Dosel).
+        total:
+          $ref: '#/components/schemas/Dinero'
+        cupos:
+          type: integer
+          minimum: 1
+
+    HoldRequest:
+      type: object
+      required: [offerId, selecciones, pasajeros]
+      additionalProperties: false
+      properties:
+        offerId:
+          type: string
+        selecciones:
+          type: array
+          description: Una tarifa por cada itinerario de la oferta, sin repetir.
+          minItems: 1
+          maxItems: 2
+          items:
+            type: object
+            required: [itineraryId, cabina, marca]
+            additionalProperties: false
+            properties:
+              itineraryId:
+                type: string
+              cabina:
+                type: string
+                enum: [ECONOMY, PREMIUM_ECONOMY, BUSINESS, FIRST]
+              marca:
+                type: string
+        pasajeros:
+          $ref: '#/components/schemas/Pasajeros'
+
+    Hold:
+      type: object
+      required: [holdId, expiraEn, total]
+      additionalProperties: false
+      properties:
+        holdId:
+          type: string
+          format: uuid
+        expiraEn:
+          type: string
+          format: date-time
+        total:
+          $ref: '#/components/schemas/Dinero'
+
+    ReservaRequest:
+      type: object
+      required: [holdId, pasajeros, paymentReference]
+      additionalProperties: false
+      properties:
+        holdId:
+          type: string
+          format: uuid
+        pasajeros:
+          type: array
+          minItems: 1
+          maxItems: 9
+          description: Los mismos de `pasajeros` del hold (máximo 9, como `BookingRequest` del contrato v2).
+          items:
+            $ref: './vuelos-openapi-v2.yaml#/components/schemas/PassengerItem'
+        paymentReference:
+          type: string
+          description: La referencia que devolvió la Payment API al autorizar la tarjeta (la tarjeta nunca pasa por el BFF).
+
+    ReservaCreada:
+      type: object
+      required: [bookingId, pnr, estado, total]
+      additionalProperties: false
+      properties:
+        bookingId:
+          type: string
+          format: uuid
+        pnr:
+          type: string
+          pattern: '^[A-Z2-9]{6}$'
+        estado:
+          $ref: './vuelos-openapi-v2.yaml#/components/schemas/BookingStatus'
+        total:
+          $ref: '#/components/schemas/Dinero'
+
+    MisReservasPage:
+      type: object
+      required: [reservas]
+      additionalProperties: false
+      properties:
+        reservas:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReservaResumen'
+        siguienteCursor:
+          type: string
+          nullable: true
+
+    ReservaResumen:
+      type: object
+      required: [bookingId, pnr, estado, origen, destino, salida, total, vuelo]
+      additionalProperties: false
+      properties:
+        bookingId:
+          type: string
+          format: uuid
+        pnr:
+          type: string
+        estado:
+          $ref: './vuelos-openapi-v2.yaml#/components/schemas/BookingStatus'
+        origen:
+          type: string
+        destino:
+          type: string
+        salida:
+          type: string
+          format: date-time
+          nullable: true
+          description: Hora de salida del primer tramo (para mostrar cuánto falta). `null` si no se pudo obtener.
+        total:
+          $ref: '#/components/schemas/Dinero'
+        vuelo:
+          type: object
+          nullable: true
+          description: Estado del primer vuelo, solo si la salida es futura y la reserva sigue activa (no cancelada ni fallida). `null` si no aplica o no se pudo obtener.
+          required: [numero, estado]
+          additionalProperties: false
+          properties:
+            numero:
+              type: string
+            estado:
+              $ref: './vuelos-openapi-v2.yaml#/components/schemas/FlightOperationalStatus'
+            demoraMinutos:
+              type: integer
+              minimum: 0
+
+    Voucher:
+      type: object
+      required: [bookingId, pnr, estado, tramos, pasajeros, pases]
+      additionalProperties: false
+      properties:
+        bookingId:
+          type: string
+          format: uuid
+        pnr:
+          type: string
+          description: Código de la reserva; es el contenido del QR mientras no haya pases.
+        estado:
+          $ref: './vuelos-openapi-v2.yaml#/components/schemas/BookingStatus'
+        tramos:
+          type: array
+          items:
+            type: object
+            required: [segmentId, vuelo, salida, llegada]
+            additionalProperties: false
+            properties:
+              segmentId:
+                type: string
+              vuelo:
+                type: string
+              salida:
+                $ref: '#/components/schemas/Extremo'
+              llegada:
+                $ref: '#/components/schemas/Extremo'
+        pasajeros:
+          type: array
+          items:
+            type: object
+            required: [passengerId, nombre]
+            additionalProperties: false
+            properties:
+              passengerId:
+                type: string
+              nombre:
+                type: string
+                description: Nombre y apellido, como en el documento.
+        pases:
+          type: array
+          description: Uno por pasajero y tramo, solo después del check-in.
+          items:
+            type: object
+            required: [passengerId, segmentId, asiento, codigo, tipoCodigo]
+            additionalProperties: false
+            properties:
+              passengerId:
+                type: string
+              segmentId:
+                type: string
+              asiento:
+                type: string
+              puerta:
+                type: string
+              grupo:
+                type: string
+              codigo:
+                type: string
+                description: Código BCBP del pase (contenido real del QR).
+              tipoCodigo:
+                type: string
+                enum: [AZTEC, PDF417, QR]
+
+    Cotizacion:
+      type: object
+      required: [quoteId, reembolsable, reembolso, penalidad, expiraEn]
+      additionalProperties: false
+      properties:
+        quoteId:
+          type: string
+        reembolsable:
+          type: boolean
+        reembolso:
+          $ref: '#/components/schemas/Dinero'
+        penalidad:
+          $ref: '#/components/schemas/Dinero'
+        expiraEn:
+          type: string
+          format: date-time
+
+    CancelarRequest:
+      type: object
+      required: [quoteId]
+      additionalProperties: false
+      properties:
+        quoteId:
+          type: string
+        motivo:
+          type: string
+          maxLength: 280
+          description: Texto libre opcional del cliente.
+
+    Cancelacion:
+      type: object
+      required: [bookingId, pnr, estado]
+      additionalProperties: false
+      properties:
+        bookingId:
+          type: string
+          format: uuid
+        pnr:
+          type: string
+        estado:
+          type: string
+          enum: [CANCELLED, CANCELLATION_PENDING]
+        reembolso:
+          $ref: '#/components/schemas/Dinero'

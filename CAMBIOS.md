@@ -3578,3 +3578,88 @@ cierre de puertas −15 min). Para el pasajero que no puede mostrar su pase: el 
 
 - Pruebas conjuntas con Booking: **salieron bien**. **BKG-16 cerrado** en `HALLAZGOS.md` (los webhooks con el formato de Booking
   ya no se rechazan). Con D57, el check-in en mostrador de una reserva de Booking también les llega como `booking.checked_in`.
+
+### 15/11 — Diagramas v7
+
+- **`PLAN/arquitectura-microservicios-v7.png` y `PLAN/modelo-conceptual-v7.png`** (scripts `PLAN/scripts/*_v7.py`, copia en
+  `Informacion_General/`, que ya no guarda la v6: sigue en `PLAN/` como historial). Lo rojo de la v6 pasa a negro; en rojo, lo nuevo
+  desde el 11/11:
+  - **Arquitectura:** CI (calidad, auditoría, pruebas con cobertura, infraestructura real, Pact, E2E, Dependabot) y CD (imágenes
+    ARM64 en GHCR y `desplegar-imagenes.sh`); `guardPool`; formato de Booking en Webhooks (BKG-16); anular check-in al cancelar o
+    cambiar la fecha (D56) en CheckIn, las sagas y la web; check-in en mostrador (D57) en la saga, la composición, MS.Admin, el
+    gateway y la web (PDF).
+  - **Modelo de datos:** tabla `voided_check_ins` en Check-in (D56) y la nota del formato de los eventos en `event_log` (BKG-16).
+
+### 15/11 — Cuaderno: pirámide de pruebas de la Semana 9
+
+- `Informacion_General/Cuaderno.md`, Semana 9: la tabla resumen se reemplazó por la pirámide con el desglose real (contado con
+  `vitest list`): 975 unitarias (918 backend + 57 web), 581 de integración (540 + 41 con infraestructura real), 10 E2E, y al
+  costado el contrato (Pact 11, conformidad 54, estáticas 96). Se explica de dónde sale el «1 554» del backend.
+
+### 28/11 — BFF-0: contratos de los 4 BFF (`PLAN/PLAN_RETO3_BFF.md`, D58–D61)
+
+- **Pedido:** el ingeniero quiere ver 4 BFF (Booking, Web, Admin y Móvil) con consultas dedicadas por área, listos antes del
+  Reto 3 (app React Native), cuya guía prohíbe tocar el backend. Decisiones del responsable: BFF en **contenedores separados**
+  (argumento de la Semana 8 §8.1: el gateway no debe agregar), Móvil en **REST**, `/api/graphql` **se mantiene**.
+- **Hecho:** memoria de la VM medida con `az vm run-command` (≈1,1 GB disponibles; los 3 BFF caben). Contratos
+  `contract/bff-web.graphql` y `contract/bff-admin.graphql` (subconjuntos generados de `gateway.graphql` por
+  `contract/tools/generar_bff_graphql.mjs`) y `contract/bff-movil.openapi.yaml` (11 operaciones REST compactas). Decisiones D58–D61
+  en `PLAN/PLAN.md` y fase «BFF» en su sección 6.
+- **Verificación:** 15 pruebas nuevas (`bff-graphql.spec.ts`, `bff-movil-contrato.spec.ts`) en verde y 3 mutaciones a mano
+  detectadas; tipos y ESLint sin errores; Redocly sin errores. Ningún servicio, `gateway.graphql` ni el contrato v2 cambiaron.
+
+### 28/11 — BFF-1: bff-web y bff-admin en contenedores; el gateway solo enruta (`PLAN/PLAN_RETO3_BFF.md`, D58–D61)
+
+- **Pedido:** separar los BFF del cliente y del administrador en contenedores propios, sacando los resolvers del gateway (Semana 8,
+  §8.1: el gateway no agrega), sin romper la web publicada (`/api/graphql` se mantiene) ni la ruta de Booking.
+- **Hecho:** motor GraphQL movido a `packages/graphql-bff` (`git mv`); `services/bff/web` (CUSTOMER) y `services/bff/admin` (ADMIN)
+  con sus resolvers; el gateway enruta `/api/bff/web/graphql`, `/api/bff/admin/graphql` y reparte `/api/graphql` (HTTP y
+  WebSocket), sin Apollo. Dockerfile con `EXTRA_WORKSPACES`, Compose local y nube, imágenes (20), despliegue y prueba de humo.
+  Reglas de arquitectura 9 y 10. `flightStatus` agregado al BFF Admin (faltaba en BFF-0). `.gitignore`: `PLAN/*.pdf`.
+- **Verificación:** 1 590 pruebas en verde (0 fallas); las del GraphQL de la web pasan sin cambiar sus afirmaciones a través de
+  gateway → BFF → MS; 13 pruebas nuevas de los BFF; mutaciones a mano detectadas; tipos, ESLint y oxlint sin errores; imágenes de
+  `bff-web` y `gateway` construidas y probadas en local.
+- **Fuera de la fase:** `ms-g-offers/test/stock-rest.spec.ts` caducó (vuelo fijo del 20/11): ahora usa una fecha futura.
+
+### 29/11 — BFF-2: bff-movil, el REST compacto de la app móvil (`PLAN/PLAN_RETO3_BFF.md`, D60 y D62)
+
+- **Pedido:** el cuarto BFF, para la app React Native del Reto 3: lo mismo que el cliente web pero con menos datos y menos
+  peticiones (gama baja), en su propio contenedor, sin tocar la ruta de Booking ni el contrato v2.
+- **Hecho:** `services/bff/movil` (local `5012`, solo CUSTOMER) con un handler por cada una de las 11 operaciones de
+  `bff-movil.openapi.yaml`, sin GraphQL (plantilla de contrato de `shared/respuesta`); vistas recortadas (`views.ts`) y agregadas
+  (`/mis-reservas` = lista + detalle + estado del vuelo; voucher = reserva + pases; el check-in devuelve el voucher con los pases).
+  Gateway: `/api/bff/movil/*` con tabla cerrada y token en la puerta (`bff/movil.controller.ts`). El cliente de los MS de respuesta
+  pasó a `packages/shared`. Compose local y nube (tope de heap 128 MB), imágenes (21), despliegue y prueba de humo. Regla de
+  arquitectura 11 (el BFF Móvil no carga GraphQL). Contrato móvil corregido: máximo 9 pasajeros en la reserva (decía 18), 401 para
+  un token de servicio, el orden de `/mis-reservas` es dentro de la página y el tamaño medido reemplaza la meta de 10 KB.
+- **Verificación:** 1 640 pruebas en verde (0 fallas), 50 nuevas: 36 del BFF (cada respuesta validada contra su contrato), 9 del
+  gateway, 3 de comparación de tamaños y 2 de arquitectura. Mutaciones a mano detectadas (quitar el rol, dejar cabinas sin cupos, no
+  reenviar la `Idempotency-Key`, no verificar el token en la puerta, publicar campos de más); la del token **no** se detectaba al
+  principio (el BFF también responde 401) y la prueba ahora comprueba que la petición no llega al BFF. Tipos, ESLint, oxlint y
+  Redocly sin errores. Imagen construida en local: arranca en producción, sin `graphql` ni Apollo, ≈89 MB.
+- **Tamaño, mismos datos (sin comprimir / gzip):** búsqueda ida y vuelta con 12 ofertas 13 KB / 0,7 KB contra 66 KB / 2,5 KB de
+  la web; voucher 0,7 KB en 1 petición contra 6,6 KB en 2; mis reservas con salida y estado 0,5 KB en 1 contra 13,6 KB en 4.
+- **D62 aprobada (29/11)** tras revisar `GUIA_MIGRACION_REACT_NATIVE_SOCIOS_RDA3.md`: el BFF Móvil cumple la guía del Reto 3.
+
+### 29/11 — BFF-3: la web usa sus dos BFF (`PLAN/PLAN_RETO3_BFF.md` §10, D58 y D61)
+
+- **Pedido:** que las páginas del cliente usen el BFF Web y el panel el BFF Admin, sin romper la web publicada.
+- **Hecho:** `VITE_GATEWAY_URL` y `BFF_URLS` (acepta aún `VITE_GRAPHQL_URL`); `api/admin.ts` y las suscripciones del panel →
+  `/api/bff/admin/graphql`; `api/operations.ts` → `/api/bff/web/graphql`; workflow de Static Web Apps y `.env.example`; E2E que
+  filtraban por `/api/graphql`. `/api/graphql` se mantiene (D61). En el BFF Móvil, los `invalidParams` del MS llegan con los
+  nombres de la app (`pasajeros[0].documentNumber`), encontrado al probarlo contra el sistema real.
+- **Verificación:** `web-graphql.spec.ts` valida cada documento contra SU BFF y su ruta (mutación detectada); web 61 pruebas;
+  sistema completo en Docker local: conformidad v2 54/54 y E2E Playwright 10/10; compra completa por el BFF Móvil contra el
+  sistema real (hold idempotente, pago, reserva, doble toque, mis reservas con estado del vuelo, voucher y cancelación); suite
+  de la raíz 1 641 en verde, 0 fallas; tipos, ESLint y oxlint sin errores.
+### 29/11 — BFF-4: Caddy, diagramas v8, documentación y auditoría (`PLAN/PLAN_RETO3_BFF.md` §11)
+
+- **Hecho:** Caddy responde el 503 en formato GraphQL también en `/api/bff/web/graphql` y `/api/bff/admin/graphql` (el móvil, con
+  ProblemDetails); diagramas v8 (`PLAN/scripts/*_v8.py`); `Patron_Diseño_Arquitectura.md` §4.2 corregido (los MS de respuesta no
+  son BFF) y actualizados `Seguridad.md`, `ARQUITECTURA.md`, `README.md`, `DESPLIEGUE_AZURE.md`, `CRITERIOS.md` y `CLAUDE.md`.
+- **Auditoría (pendiente del 18/11):** GHSA-c4qx-w738-7hr3 bloqueaba la CI (excepción vencida). `packages/graphql-bff`:
+  `@nestjs/graphql` y `@nestjs/apollo` 14.2.0, `@graphql-tools/utils` 12.1.0, `merge` 9.2.8 y `schema` 10.1.5 (todas con más de 2
+  semanas); excepción quitada. 0 avisos que bloqueen.
+- **Verificación:** Caddy probado en Docker sin gateway (las 4 rutas, 503 en su formato); suite 1 641 en verde, web 61; imagen de
+  `bff-web` con las versiones nuevas arrancada en producción.
+- **Falta:** desplegar las 21 imágenes (lo ejecuta el responsable), medir la memoria de la VM y publicar la web nueva.

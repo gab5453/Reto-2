@@ -2,7 +2,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { buildSchema, parse, validate } from 'graphql';
 import request from 'supertest';
 import { ADMIN_SUB, CUSTOMER_SUB, tokens } from '../../../tests/support/response-service.js';
-import { depthLimit } from '../src/graphql/limits.js';
+import { depthLimit } from '@ecoairlines/graphql-bff';
 import { createGatewayApp, type FakeServices, problem, resetFakeServices, startFakeServices, stopFakeServices } from './support.js';
 
 /**

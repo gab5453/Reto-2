@@ -24,6 +24,12 @@ describe('graphql()', () => {
     expect(init).toMatchObject({ method: 'POST', credentials: 'omit', body: JSON.stringify({ query: '{ ok }', variables: { a: 1 } }) });
     expect(init.headers).toMatchObject({ Authorization: 'Bearer t-123', 'X-Device-Fingerprint': 'fp-1' });
   });
+  it('BFF-3: va al BFF Web por defecto y al BFF Admin solo si se pide (D58)', async () => {
+    fetchSpy.mockImplementation(async () => respuesta({ data: {} }));
+    await graphql('{ ok }');
+    await graphql('{ ok }', {}, { token: 't', bff: 'admin' });
+    expect((fetchSpy.mock.calls as unknown[][]).map((call) => String(call[0]))).toEqual(['http://localhost:8088/api/bff/web/graphql', 'http://localhost:8088/api/bff/admin/graphql']);
+  });
   it('con token y sin huella (casi todas las consultas) igual manda Authorization (lo encontró la mutación manual)', async () => {
     fetchSpy.mockResolvedValue(respuesta({ data: {} }));
     await graphql('{ ok }', {}, { token: 't-9' });
@@ -115,6 +121,10 @@ describe('openSubscription (graphql-transport-ws, T-5)', () => {
     openSubscription('t-1', 'subscription { x }', {}, handlers(), vi.fn());
     const socket = FakeSocket.ultimo;
     expect(socket.protocol).toBe('graphql-transport-ws');
+    expect(socket.url).toBe('ws://localhost:8088/api/bff/web/graphql');
+    openSubscription('t-1', 'subscription { x }', {}, handlers(), vi.fn(), 'admin');
+    expect(FakeSocket.ultimo.url).toBe('ws://localhost:8088/api/bff/admin/graphql');
+    FakeSocket.ultimo.close();
     socket.onopen!();
     expect(socket.sent[0]).toEqual({ type: 'connection_init', payload: { authorization: 'Bearer t-1' } });
   });

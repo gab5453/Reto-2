@@ -1,11 +1,24 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { STATUS_CODES } from 'node:http';
 import type { GraphQLFormattedError } from 'graphql';
 import { GraphQLError } from 'graphql';
 import { currentCorrelation, type InvalidParam } from '@ecoairlines/shared';
-import { GRAPHQL_PATH } from '../http.js';
 
 /**
- * Errores de GraphQL (contrato `gateway.graphql`, ERRORES): cada error replica el ProblemDetails v2 en `extensions` (`code` del
+ * `instance` de los errores: la ruta PÚBLICA por la que entró la petición. Un BFF corre detrás del gateway, que le informa esa
+ * ruta en `X-Forwarded-Path` (`/api/bff/web/graphql`, o `/api/graphql` si llegó por la ruta que se mantiene, D61). La fija el
+ * servidor por petición (`server.ts`); fuera de una petición (una suscripción) vale la ruta pública del BFF.
+ */
+const publicPath = new AsyncLocalStorage<string>();
+let defaultPublicPath = '/api/graphql';
+export const setDefaultPublicPath = (path: string) => {
+  defaultPublicPath = path;
+};
+export const runWithPublicPath = <T>(path: string, fn: () => T): T => publicPath.run(path, fn);
+export const currentPublicPath = () => publicPath.getStore() ?? defaultPublicPath;
+
+/**
+ * Errores de GraphQL (encabezado de `gateway.graphql`, ERRORES; igual en `bff-web.graphql` y `bff-admin.graphql`): cada error replica el ProblemDetails v2 en `extensions` (`code` del
  * enum `ProblemCode`, `status` HTTP equivalente, `type`, `title`, `detail`, `instance`, `correlation_id`, `timestamp`,
  * `invalidParams` y `retryAfter`); `message` = `title`. La respuesta HTTP es `200` aunque haya errores de negocio.
  */
@@ -59,7 +72,7 @@ export function problemError(problem: Problem): GraphQLError {
       type: problem.type || 'about:blank',
       title,
       ...(problem.detail ? { detail: problem.detail } : {}),
-      instance: GRAPHQL_PATH,
+      instance: currentPublicPath(),
       correlation_id: currentCorrelation()?.correlationId,
       timestamp: new Date().toISOString(),
       ...(problem.invalidParams?.length ? { invalidParams: problem.invalidParams.map(({ name, reason }) => ({ name, reason })) } : {}),

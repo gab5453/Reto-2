@@ -1,0 +1,1621 @@
+# =====================================================================================================================
+# EcoAirlines — BFF Admin (/api/bff/admin/graphql) · contrato v1.0.0 · Reto 2, fase BFF-0 (PLAN/PLAN_RETO3_BFF.md)
+# =====================================================================================================================
+#
+# QUÉ ES
+#   El backend a la medida del ADMINISTRADOR: panel e indicadores, usuarios y partners, precios, rutas y flota, operaciones y
+#   retrasos, reservas de todos los canales, mostrador, reportes y OBSERVABILIDAD (historial de eventos, telemetría, recorrido
+#   y mapa en vivo por WebSocket). Solo acepta tokens de usuario con rol ADMIN. No contiene compras ni el perfil del cliente
+#   (están en bff-web.graphql); `login`, `me`, `airports` y `flightStatus` están en los dos.
+#
+# DE DÓNDE SALE
+#   Es un SUBCONJUNTO de contract/gateway.graphql (que sigue completo para /api/graphql, BFF-D3): mismos campos, argumentos,
+#   descripciones y directivas. Lo genera `node contract/tools/generar_bff_graphql.mjs`: NO editarlo a mano; los cambios se
+#   hacen en gateway.graphql y se regenera. Transporte, seguridad, idempotencia y errores: los del encabezado de gateway.graphql.
+#   Cada campo llama a UN microservicio de respuesta (→ MS.<servicio> <operationId>), nunca al ESB ni a un MS.G.
+# =====================================================================================================================
+
+"La operación no requiere autenticación."
+directive @public on FIELD_DEFINITION
+
+"Requiere token de usuario válido que contenga TODOS los scopes indicados."
+directive @auth(scopes: [Scope!]!) on FIELD_DEFINITION
+
+"La mutation exige el argumento idempotencyKey (UUID) y aplica las reglas de idempotencia."
+directive @idempotent on FIELD_DEFINITION
+
+"Restricciones de validación equivalentes a las de OpenAPI."
+directive @constraint(pattern: String, minimum: Int, maximum: Int, minItems: Int, maxItems: Int) on ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION
+
+"UUID (RFC 4122)."
+scalar UUID
+
+"Fecha ISO-8601 (YYYY-MM-DD)."
+scalar Date
+
+"Fecha y hora ISO-8601 / RFC 3339."
+scalar DateTime
+
+"Código IATA de aeropuerto (^[A-Z]{3}$)."
+scalar IataCode
+
+"Código de moneda ISO-4217 (^[A-Z]{3}$)."
+scalar CurrencyCode
+
+"Monto decimal serializado como String (ej. \"125.40\")."
+scalar Decimal
+
+"URL absoluta."
+scalar URL
+
+"Objeto JSON libre (solo para los datos de un evento en el historial)."
+scalar JSON
+
+schema {
+  query: Query
+  mutation: Mutation
+  subscription: Subscription
+}
+
+type Query {
+  "Aeropuertos de la red, para los buscadores (M-1; también los desactivados, con `active = false`). → MS.Vuelos listAirports"
+  airports: [Airport!]! @public
+  "Estado operativo de un vuelo en una fecha. → MS.Vuelos getFlightStatus"
+  flightStatus(flightNumber: String!, date: Date!): FlightStatus! @public
+  "Suscripciones de webhooks del administrador (con la pista del secreto). → MS.Clientes listOwnWebhooks"
+  webhookSubscriptions: [WebhookSubscription!]! @auth(scopes: [FLIGHTS_WEBHOOKS])
+  "Datos del usuario del token (sin llamar a ningún servicio)."
+  me: CurrentUser! @auth(scopes: [])
+  "Indicadores del panel. → MS.Admin getIndicators"
+  adminIndicators: AdminIndicators! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Usuarios. → MS.Admin listUsers"
+  users(filter: UserFilterInput, limit: Int = 20 @constraint(minimum: 1, maximum: 100), cursor: String): UserPage! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin getUser"
+  user(sub: UUID!): User! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin listRoles"
+  roles: [Role!]! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Partners (sistemas B2B como Booking). → MS.Admin listPartners"
+  partners: [Partner!]! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin getPartner"
+  partner(clientId: String!): Partner! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Precios por clase y acuerdos de promociones. → MS.Admin getPrices"
+  prices: PricesView! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Valores de referencia para «Rellenar» (no guarda nada). → MS.Admin getReferencePrices"
+  referencePrices: [FarePrice!]! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin getPriceHistory"
+  priceHistory(limit: Int = 20 @constraint(minimum: 1, maximum: 100), cursor: String): PriceChangePage! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin listRoutes"
+  routes: [ScheduledRoute!]! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin getRoute"
+  route(routeId: String!): ScheduledRoute! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin listAircraftTypes"
+  aircraftTypes: [AircraftTypeInfo!]! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin listAircraft"
+  fleet: [Aircraft!]! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin getAircraft"
+  aircraft(registration: String!): Aircraft! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Rotación de la flota en una fecha. → MS.Admin getFleetSchedule"
+  fleetSchedule(date: Date!): FleetSchedule! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Panel de operaciones (contrato v2). → MS.Vuelos listFlightOperations"
+  flightOperations(date: Date!, origin: IataCode, destination: IataCode, status: FlightOperationalStatus, limit: Int = 10 @constraint(minimum: 1, maximum: 50), cursor: String): FlightOperationsPage! @auth(scopes: [FLIGHTS_OPS])
+  "Acuerdo de promociones con un partner (contrato v2). → MS.Admin getPrices (filtrado por partner)"
+  promotionAgreement(partnerId: String!): PromotionAgreement @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Pasajeros con asistencia de un vuelo (dato de salud). → MS.Admin listFlightAssistance"
+  flightAssistance(flightNumber: String!, date: Date!): [FlightAssistanceItem!]! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Qué pasaría con un retraso de un vuelo (solo consulta, R-1). → MS.Admin getFlightDelayImpact"
+  flightDelayImpact(flightNumber: String!, date: Date!, delayMinutes: Int! @constraint(minimum: 1, maximum: 1440)): FlightDelayImpact! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Historial de eventos y entregas de webhooks; filtros por tipo y correlation ID desde el panel O-4. → MS.Admin listEventHistory"
+  eventHistory(type: String @constraint(pattern: "^[a-z_.]{1,60}$"), correlationId: String @constraint(pattern: "^.{1,100}$"), from: DateTime, to: DateTime, limit: Int = 20 @constraint(minimum: 1, maximum: 100), cursor: String): EventHistoryPage! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Reservas de todos los canales, solo lectura (panel O-1). → MS.Admin listAdminBookings"
+  adminBookings(filter: AdminBookingFilterInput, limit: Int = 20 @constraint(minimum: 1, maximum: 100), cursor: String): AdminBookingPage! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Detalle de cualquier reserva, solo lectura (panel O-1). → MS.Admin getAdminBooking"
+  adminBooking(bookingId: UUID!): AdminBooking! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Pases de abordar de cualquier reserva, para imprimirlos en mostrador (D57). → MS.Admin listAdminBoardingPasses"
+  adminBoardingPasses(bookingId: UUID!): [BoardingPass!]! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Ventas por día, canal y ruta, y la liquidación con Booking (panel O-3; días de Ecuador, máximo un año). → MS.Admin getSalesReport"
+  adminSalesReport(from: Date!, to: Date!): SalesReport! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Telemetría del sistema (cada campo llama a su operación de MS.Admin)."
+  telemetry: Telemetry! @auth(scopes: [ECOAIRLINES_ADMIN])
+}
+
+type Mutation {
+  "Inicio de sesión. → MS.Clientes login"
+  login(input: LoginInput!): AuthPayload! @public
+  "→ MS.Clientes createWebhook"
+  registerWebhook(input: RegisterWebhookInput!): WebhookSubscription! @auth(scopes: [FLIGHTS_WEBHOOKS])
+  "→ MS.Clientes deleteWebhook"
+  deleteWebhook(id: UUID!): DeleteWebhookPayload! @auth(scopes: [FLIGHTS_WEBHOOKS])
+  "→ MS.Admin createUser"
+  createUser(input: CreateUserInput!): User! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin changeUserRole"
+  changeUserRole(sub: UUID!, role: RoleName!): User! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin changeUserStatus"
+  changeUserStatus(sub: UUID!, input: ChangeStatusInput!): User! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "El secreto se devuelve UNA sola vez. → MS.Admin createPartner"
+  createPartner(input: CreatePartnerInput!): PartnerWithSecret! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin changePartnerStatus"
+  changePartnerStatus(clientId: String!, input: ChangeStatusInput!): Partner! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "El secreto nuevo se devuelve UNA sola vez. → MS.Admin rotatePartnerSecret"
+  rotatePartnerSecret(clientId: String!): PartnerWithSecret! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Un solo «Guardar»: precios por clase y descuento máximo de promociones (≤ 50 %). → MS.Admin savePrices"
+  savePrices(input: SavePricesInput!): PricesView! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Saga \"Publicar horario\". → MS.Admin createRoute"
+  createRoute(input: ScheduledRouteInput!): ScheduledRoute! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin updateRoute"
+  updateRoute(routeId: String!, input: ScheduledRouteInput!): ScheduledRoute! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin deleteRoute"
+  deleteRoute(routeId: String!): Boolean! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Agregar un aeropuerto (M-1; el código no se edita después). → MS.Admin createAirport"
+  createAirport(input: CreateAirportInput!): Airport! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Editar un aeropuerto: todo menos el código. En uso, no cambian país, coordenadas ni huso (AIRPORT_IN_USE). → MS.Admin updateAirport"
+  updateAirport(code: IataCode!, input: AirportInput!): Airport! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Borrar un aeropuerto sin rutas ni aviones (si los tiene: AIRPORT_IN_USE, se desactiva). → MS.Admin deleteAirport"
+  deleteAirport(code: IataCode!): Boolean! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Agregar un tipo de avión (M-2): Business y Economy siempre (D-T8). → MS.Admin createAircraftType"
+  createAircraftType(input: CreateAircraftTypeInput!): AircraftTypeInfo! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Editar un tipo sin aviones ni rutas (con aviones: AIRCRAFT_TYPE_IN_USE, D-T7). → MS.Admin updateAircraftType"
+  updateAircraftType(aircraftType: String!, input: AircraftTypeInput!): AircraftTypeInfo! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Borrar un tipo sin aviones ni rutas. → MS.Admin deleteAircraftType"
+  deleteAircraftType(aircraftType: String!): Boolean! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin createAircraft"
+  createAircraft(input: AircraftInput!): Aircraft! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin updateAircraft"
+  updateAircraftBase(registration: String!, base: IataCode!): Aircraft! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "→ MS.Admin deleteAircraft"
+  deleteAircraft(registration: String!): Boolean! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Cambia el estado de un vuelo (contrato v2; saga con reembolsos si se cancela). → MS.Vuelos updateFlightStatus"
+  updateFlightStatus(flightNumber: String!, input: FlightStatusUpdateInput!): FlightStatusUpdate! @auth(scopes: [FLIGHTS_OPS])
+  """
+  Cancela una reserva como administrador, aunque tenga check-in (excepción a D2, con motivo escrito). Reembolso completo sin
+  penalidad y asientos liberados. → MS.Admin adminCancelBooking
+  """
+  adminCancelBooking(bookingId: UUID!, reason: String!): Boolean! @auth(scopes: [ECOAIRLINES_ADMIN])
+  """
+  Check-in en mostrador (D57): el administrador hace el check-in de todos los pasajeros pendientes de la reserva, con las mismas
+  reglas que el pasajero. Emite booking.checked_in. → MS.Admin adminCheckIn
+  """
+  adminCheckIn(bookingId: UUID!): CheckInResult! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "Marca que el aeropuerto confirmó la asistencia de un pasajero. → MS.Admin markAssistanceReady"
+  markAssistanceReady(bookingId: UUID!, input: AssistanceReadyInput!): Boolean! @auth(scopes: [ECOAIRLINES_ADMIN])
+}
+
+type Subscription {
+  """
+  T-5: el recorrido de un proceso mientras ocurre. Al suscribirse llega lo que ya hay; después, cada vez que Tempo tiene pasos nuevos
+  (~3–4 s después de ocurrir), el recorrido completo y cuáles son los nuevos. El gateway consulta cada 5 s solo mientras hay
+  alguien suscrito, una sola vez para todos los suscriptores del mismo proceso.
+  """
+  traceProgress(correlationId: String!): TraceProgress! @auth(scopes: [ECOAIRLINES_ADMIN])
+  "T-5: el mapa del sistema cada vez que cambia (se consulta cada 10 s solo mientras hay alguien suscrito)."
+  liveSystemMap: SystemMap! @auth(scopes: [ECOAIRLINES_ADMIN])
+}
+
+enum Scope {
+  "flights:read"
+  FLIGHTS_READ
+  "flights:hold"
+  FLIGHTS_HOLD
+  "flights:book"
+  FLIGHTS_BOOK
+  "flights:cancel"
+  FLIGHTS_CANCEL
+  "flights:webhooks"
+  FLIGHTS_WEBHOOKS
+  "flights:ops (contrato v2; solo ADMIN)"
+  FLIGHTS_OPS
+  "flights:admin (contrato v2; solo ADMIN)"
+  FLIGHTS_ADMIN
+  "ecoairlines:profile (propio)"
+  ECOAIRLINES_PROFILE
+  "ecoairlines:admin (propio)"
+  ECOAIRLINES_ADMIN
+}
+
+"Códigos del ProblemDetails del contrato v2 y los propios que la web puede recibir."
+enum ProblemCode {
+  VALIDATION_FAILED
+  SEAT_TAKEN
+  AMOUNT_MISMATCH
+  BOOKING_NOT_CONFIRMED
+  BAGGAGE_LIMIT_EXCEEDED
+  CUTOFF_PASSED
+  FARE_NOT_CHANGEABLE
+  FLIGHT_ALREADY_DEPARTED
+  CHANGE_OFFER_EXPIRED
+  OFFER_NO_LONGER_AVAILABLE
+  QUOTE_EXPIRED
+  ALREADY_CANCELLED
+  RATE_LIMIT_EXCEEDED
+  INFANT_SEAT_NOT_ALLOWED
+  PAYMENT_REFERENCE_INVALID
+  PAYMENT_NOT_AUTHORIZED
+  PNR_CREATION_FAILED
+  TICKET_ISSUANCE_FAILED
+  TICKET_ALREADY_ISSUED
+  CHECK_IN_NOT_AVAILABLE
+  CHECK_IN_FAILED
+  BOARDING_PASS_NOT_AVAILABLE
+  SEAT_CABIN_MISMATCH
+  FLIGHT_STATUS_NOT_AVAILABLE
+  "Token ausente o inválido (401)."
+  UNAUTHENTICATED
+  "Scopes insuficientes (403)."
+  FORBIDDEN
+  "Recurso inexistente o ajeno (404)."
+  NOT_FOUND
+  "Error no controlado (500)."
+  INTERNAL_ERROR
+  IDEMPOTENCY_KEY_REUSED
+  PROVIDER_UNAVAILABLE
+  HOLD_EXPIRED
+  HOLD_ALREADY_CONSUMED
+  INFANT_WITHOUT_ADULT
+  PASSENGER_COUNT_MISMATCH
+  DOCUMENT_EXPIRED
+  PASSPORT_REQUIRED_INTERNATIONAL
+  BOOKING_NOT_CANCELLABLE
+  FLIGHT_CANCELLED
+  INVALID_STATUS_TRANSITION
+  PROMOTION_DISCOUNT_OUT_OF_RANGE
+  INVALID_CREDENTIALS
+  ACCOUNT_BLOCKED
+  EMAIL_ALREADY_REGISTERED
+  CANNOT_MODIFY_SELF
+  LAST_ADMIN
+  PARTNER_ALREADY_EXISTS
+  ROUTE_HAS_SOLD_SEATS
+  NOT_ENOUGH_AIRCRAFT
+  AIRCRAFT_IN_SERVICE
+  "M-1: el aeropuerto tiene rutas o aviones (no se borra ni cambia su geografía: se desactiva)."
+  AIRPORT_IN_USE
+  AIRPORT_ALREADY_EXISTS
+  "M-1: el aeropuerto está desactivado y no se usa en rutas nuevas."
+  AIRPORT_INACTIVE
+  AIRPORT_NOT_FOUND
+  "M-2: el tipo de avión tiene aviones o rutas (no cambia ni se borra, D-T7)."
+  AIRCRAFT_TYPE_IN_USE
+  AIRCRAFT_TYPE_ALREADY_EXISTS
+  AIRCRAFT_TYPE_NOT_FOUND
+  UNKNOWN_AIRCRAFT_TYPE
+  MULTIPLIER_OUT_OF_RANGE
+}
+
+enum CabinClass {
+  ECONOMY
+  PREMIUM_ECONOMY
+  BUSINESS
+  FIRST
+}
+
+enum FlightOperationalStatus {
+  SCHEDULED
+  BOARDING
+  DEPARTED
+  DELAYED
+  ARRIVED
+  CANCELLED
+  DIVERTED
+}
+
+enum PassengerType {
+  ADULT
+  YOUTH
+  CHILD
+  INFANT
+}
+
+enum DocumentType {
+  PASSPORT
+  NATIONAL_ID
+}
+
+enum Gender {
+  M
+  F
+  X
+}
+
+enum BookingStatus {
+  PENDING
+  PENDING_PAYMENT
+  TICKET_ISSUING
+  CONFIRMED
+  FAILED
+  CHANGE_PENDING
+  CANCELLATION_PENDING
+  CANCELLED
+}
+
+enum TicketStatus {
+  PENDING
+  ISSUING
+  ISSUED
+  FAILED
+  VOIDED
+  REFUNDED
+}
+
+enum TicketSegmentStatus {
+  PENDING
+  ISSUED
+  FAILED
+}
+
+enum CheckInStatus {
+  NOT_ELIGIBLE
+  AVAILABLE
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+}
+
+enum PassengerCheckInStatus {
+  CHECKED_IN
+  NOT_CHECKED_IN
+  FAILED
+}
+
+enum BarcodeType {
+  AZTEC
+  PDF417
+  QR
+}
+
+"Los valores REST llevan puntos (booking.confirmed), inválidos en enums GraphQL; el gateway los traduce."
+enum WebhookEventType {
+  BOOKING_CONFIRMED
+  BOOKING_FAILED
+  BOOKING_CHANGED
+  BOOKING_CANCELLED
+  BOOKING_BAGGAGE_ADDED
+  HOLD_EXPIRED
+  FLIGHT_SCHEDULE_CHANGED
+  FLIGHT_CANCELLED
+  BOOKING_TICKET_ISSUING
+  BOOKING_TICKET_ISSUED
+  BOOKING_TICKET_FAILED
+  BOOKING_CHECKED_IN
+  "hold.created (contrato v2)"
+  HOLD_CREATED
+  "booking.seat_changed (contrato v2)"
+  BOOKING_SEAT_CHANGED
+  "flight.status_changed (contrato v2)"
+  FLIGHT_STATUS_CHANGED
+}
+
+"Asistencia médica o de movilidad (códigos IATA). Dato de salud."
+enum AssistanceType {
+  "Silla de ruedas hasta la puerta"
+  WCHR
+  "No sube escaleras"
+  WCHS
+  "Inmóvil: ayuda hasta el asiento"
+  WCHC
+  "Discapacidad visual"
+  BLND
+  "Discapacidad auditiva"
+  DEAF
+  "Discapacidad intelectual o del desarrollo"
+  DPNA
+  "Caso médico"
+  MEDA
+}
+
+enum AssistanceStatus {
+  REQUESTED
+  READY
+}
+
+enum RoleName {
+  CUSTOMER
+  ADMIN
+}
+
+enum AccountStatus {
+  ACTIVE
+  BLOCKED
+}
+
+"Scopes que puede tener un partner (nunca flights:admin ni ecoairlines:*)."
+enum PartnerScope {
+  FLIGHTS_READ
+  FLIGHTS_HOLD
+  FLIGHTS_BOOK
+  FLIGHTS_CANCEL
+  FLIGHTS_WEBHOOKS
+  FLIGHTS_OPS
+}
+
+enum RefundStatus {
+  CALCULATED
+  SETTLED
+  NOT_REFUNDABLE
+}
+
+enum AlertSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+enum ServiceState {
+  UP
+  DEGRADED
+  DOWN
+}
+
+type MoneyAmount {
+  currency: CurrencyCode!
+  baseFare: Decimal
+  taxes: Decimal
+  total: Decimal!
+}
+
+type SeatAssignment {
+  segmentId: String!
+  seatNumber: String!
+}
+
+type ItineraryOption {
+  itineraryId: String!
+  totalDurationMinutes: Int!
+  stopsCount: Int!
+  segments: [FlightSegment!]!
+  pricingOptions: [CabinPricing!]!
+}
+
+type FlightSegment {
+  segmentId: String!
+  flightNumber: String!
+  departure: FlightEndpoint!
+  arrival: FlightEndpoint!
+  layoverMinutes: Int
+  "Código IATA de la aerolínea comercial."
+  marketingCarrier: String!
+  "Código IATA de la aerolínea que opera el vuelo."
+  operatingCarrier: String!
+  "Tipo de aeronave, cuando esté disponible."
+  aircraft: String
+  durationMinutes: Int
+  status: FlightOperationalStatus
+}
+
+type FlightEndpoint {
+  iataCode: IataCode!
+  at: DateTime!
+  terminal: String
+}
+
+type CabinPricing {
+  cabinClass: CabinClass!
+  fareBrand: String!
+  "Asientos AVAILABLE (el mismo valor que recibe Booking por gRPC)."
+  availableSeats: Int!
+  fareRules: FareRules!
+  baggageAllowance: BaggageAllowance!
+  extraCheckedBaggagePrice: MoneyAmount
+  pricePerPassengerType: [PassengerTypePrice!]!
+}
+
+type FareRules {
+  isRefundable: Boolean!
+  isChangeable: Boolean!
+}
+
+type BaggageAllowance {
+  personalItemIncluded: Boolean
+  carryOnIncluded: Int
+  checkedBaggageIncluded: Int
+}
+
+type PassengerTypePrice {
+  passengerType: PassengerType
+  price: MoneyAmount
+}
+
+type Passenger {
+  passengerId: String!
+  passengerType: PassengerType!
+  associatedAdultId: String
+  firstName: String!
+  lastName: String!
+  documentType: DocumentType!
+  documentNumber: String!
+  nationality: String!
+  documentExpiryDate: Date
+  birthDate: Date!
+  gender: Gender!
+  contact: Contact!
+  assignedSeats: [SeatAssignment!]!
+  extraBaggage: [ExtraBaggage!]!
+}
+
+type Contact {
+  email: String!
+  phone: String!
+}
+
+type ExtraBaggage {
+  itineraryId: String!
+  quantity: Int!
+}
+
+type BookingChange {
+  changedAt: DateTime!
+  description: String
+}
+
+type Ticket {
+  ticketId: String!
+  bookingId: UUID!
+  passengerId: String!
+  passengerName: String
+  eTicketNumber: String
+  status: TicketStatus!
+  issuedAt: DateTime
+  segments: [TicketSegment!]!
+  failureReason: String
+}
+
+type TicketSegment {
+  segmentId: String!
+  status: TicketSegmentStatus!
+  couponNumber: String
+  flightNumber: String
+  departureIataCode: IataCode
+  arrivalIataCode: IataCode
+  departureAt: DateTime
+  arrivalAt: DateTime
+  seatNumber: String
+}
+
+type PassengerAssistance {
+  passengerId: String!
+  type: AssistanceType!
+  needsCompanion: Boolean!
+  notes: String
+  status: AssistanceStatus!
+  updatedAt: DateTime!
+}
+
+type Refund {
+  refundId: String!
+  amount: Decimal!
+  penaltyAmount: Decimal!
+  currency: CurrencyCode!
+  percentage: Float
+  status: RefundStatus!
+}
+
+type CheckInResult {
+  bookingId: UUID!
+  status: CheckInStatus!
+  checkedInPassengers: [PassengerCheckIn!]!
+}
+
+type PassengerCheckIn {
+  passengerId: String!
+  status: PassengerCheckInStatus!
+  segments: [SegmentCheckIn!]!
+}
+
+type SegmentCheckIn {
+  segmentId: String!
+  seat: String
+  status: PassengerCheckInStatus!
+}
+
+type BoardingPass {
+  passengerId: String!
+  segmentId: String!
+  seat: String!
+  boardingGroup: String
+  boardingPosition: String
+  barcode: String!
+  barcodeType: BarcodeType!
+  "Puerta vigente (contrato v2)."
+  gate: String
+}
+
+type FlightStatus {
+  flightNumber: String!
+  date: Date!
+  marketingCarrier: String!
+  operatingCarrier: String!
+  departure: FlightStatusEndpoint!
+  arrival: FlightStatusEndpoint!
+  aircraft: String
+  status: FlightOperationalStatus!
+  "Contrato v2."
+  delayMinutes: Int
+  updatedAt: DateTime
+}
+
+type FlightStatusEndpoint {
+  iataCode: IataCode!
+  terminal: String
+  scheduledAt: DateTime!
+  estimatedAt: DateTime
+  actualAt: DateTime
+  "Contrato v2."
+  gate: String
+}
+
+"FlightStatusUpdateRequest del contrato v2."
+input FlightStatusUpdateInput {
+  date: Date!
+  status: FlightOperationalStatus!
+  estimatedDepartureAt: DateTime
+  estimatedArrivalAt: DateTime
+  departureGate: String
+  "Obligatorio si status = CANCELLED."
+  reason: String
+}
+
+type FlightStatusUpdate {
+  previousStatus: FlightOperationalStatus!
+  flight: FlightStatus!
+  "Reservas afectadas (si se cancela, cada una se cancela con reembolso, D37)."
+  affectedBookings: Int!
+  eventId: String
+}
+
+type FlightOperationsPage {
+  date: Date!
+  totalFlights: Int!
+  nextCursor: String
+  items: [FlightOperation!]!
+}
+
+type FlightOperation {
+  flightNumber: String!
+  date: Date!
+  origin: IataCode!
+  destination: IataCode!
+  departureAt: DateTime!
+  status: FlightOperationalStatus!
+  aircraft: String
+  totalSeats: Int!
+  "Porcentaje de asientos que no están AVAILABLE."
+  loadFactor: Float!
+  cabins: [CabinOccupancy!]!
+  activeHolds: Int!
+  nextHoldExpiryAt: DateTime
+  checkInOpen: Boolean!
+  alerts: [OperationAlert!]!
+}
+
+type CabinOccupancy {
+  cabinClass: CabinClass!
+  totalSeats: Int!
+  seatsByStatus: SeatsByStatus!
+}
+
+type SeatsByStatus {
+  available: Int!
+  held: Int!
+  booked: Int!
+  ticketed: Int!
+  checkedIn: Int!
+  boarded: Int!
+}
+
+type OperationAlert {
+  code: String!
+  severity: AlertSeverity!
+  message: String!
+}
+
+input RegisterWebhookInput {
+  url: URL!
+  events: [WebhookEventType!]! @constraint(minItems: 1)
+  "Secreto (mínimo 16 caracteres) para firmar cada entrega con HMAC-SHA256."
+  secret: String!
+}
+
+type WebhookSubscription {
+  id: UUID!
+  url: URL!
+  events: [WebhookEventType!]!
+  "Enmascarado (••••1234): solo los últimos 4 caracteres. En el contrato v2 (REST, Booking) el secreto es writeOnly y no se devuelve."
+  secret: String!
+  active: Boolean
+  createdAt: DateTime
+}
+
+type DeleteWebhookPayload {
+  id: UUID!
+  deleted: Boolean!
+}
+
+input LoginInput {
+  email: String!
+  password: String!
+}
+
+type AuthPayload {
+  "Token de usuario (RS256). La web lo guarda solo en memoria."
+  accessToken: String!
+  expiresIn: Int!
+  user: CurrentUser!
+}
+
+type CurrentUser {
+  sub: UUID!
+  fullName: String!
+  email: String!
+  role: RoleName!
+  scopes: [Scope!]!
+}
+
+input UserFilterInput {
+  q: String
+  role: RoleName
+  status: AccountStatus
+}
+
+type UserPage {
+  items: [User!]!
+  nextCursor: String
+}
+
+type User {
+  sub: UUID!
+  email: String!
+  fullName: String!
+  role: RoleName!
+  status: AccountStatus!
+  createdAt: DateTime!
+  createdBy: UUID
+  updatedAt: DateTime
+  lastLoginAt: DateTime
+}
+
+type Role {
+  name: RoleName!
+  displayName: String!
+  description: String
+  scopes: [String!]!
+}
+
+input CreateUserInput {
+  fullName: String!
+  email: String!
+  password: String! @constraint(pattern: "^.{8,128}$")
+  role: RoleName!
+}
+
+input ChangeStatusInput {
+  status: AccountStatus!
+  reason: String @constraint(pattern: "^.{0,200}$")
+}
+
+input CreatePartnerInput {
+  clientId: String! @constraint(pattern: "^[A-Z][A-Z0-9_]{2,39}$")
+  name: String!
+  "Si no llega, recibe todos los PartnerScope."
+  scopes: [PartnerScope!]
+}
+
+type Partner {
+  clientId: String!
+  name: String!
+  scopes: [PartnerScope!]!
+  status: AccountStatus!
+  createdAt: DateTime!
+  secretRotatedAt: DateTime
+  "Última vez que pidió un token: indica si Booking está conectado."
+  lastTokenAt: DateTime
+}
+
+type PartnerWithSecret {
+  partner: Partner!
+  "Se muestra UNA sola vez: copiarlo y entregarlo al partner por un canal privado."
+  clientSecret: String!
+}
+
+type FarePrice {
+  cabinClass: CabinClass!
+  fareBrand: String!
+  multiplier: Float!
+}
+
+type FareClassPrice {
+  cabinClass: CabinClass!
+  fareBrand: String!
+  referenceMultiplier: Float!
+  multiplier: Float!
+  updatedAt: DateTime!
+  updatedBy: UUID
+}
+
+"Acuerdo B2B de promociones (ContratoPromociones del contrato v2, en camelCase)."
+type PromotionAgreement {
+  partnerId: String!
+  allowsPromotions: Boolean!
+  "0–50 % (D35)."
+  maxDiscountPercentage: Float!
+  enabledDestinations: [String!]!
+  enabledRoutes: [String!]!
+  enabledCabins: [CabinClass!]!
+  validUntil: Date
+  comboConditions: String
+  updatedAt: DateTime
+}
+
+type PricesView {
+  prices: [FareClassPrice!]!
+  updatedAt: DateTime!
+  "Tarifa base (cargo fijo y precio por km) y precios exactos por ruta (P-1)."
+  pricing: PricingSettings!
+  promotions: [PromotionAgreement!]!
+}
+
+"Tarifa de un adulto en un vuelo, sin impuestos: (fixedCharge + perKm × km) × multiplicador del paquete, salvo precio exacto de la ruta."
+type PricingSettings {
+  fixedCharge: Float!
+  perKm: Float!
+  routePrices: [RoutePrices!]!
+  updatedAt: DateTime
+  updatedBy: String
+  history: [PricingChange!]!
+}
+
+type RoutePrices {
+  routeId: String!
+  prices: [RoutePrice!]!
+}
+
+type RoutePrice {
+  fareBrand: String!
+  "US$, tarifa base de un adulto sin impuestos."
+  amount: Float!
+}
+
+type PricingChange {
+  id: UUID!
+  "FIXED_CHARGE, PER_KM o ROUTE_PRICE."
+  field: String!
+  routeId: String
+  fareBrand: String
+  oldValue: Float
+  newValue: Float
+  changedBy: String!
+  changedAt: DateTime!
+}
+
+input RoutePriceInput {
+  fareBrand: String!
+  amount: Float! @constraint(minimum: 1, maximum: 20000)
+}
+
+"El precio exacto de los 4 paquetes de una ruta; prices vacío lo quita (vuelve a la fórmula)."
+input RoutePricesInput {
+  routeId: String!
+  prices: [RoutePriceInput!]! @constraint(maxItems: 4)
+}
+
+input PricingInput {
+  "Cargo fijo por vuelo (US$)."
+  fixedCharge: Float @constraint(minimum: 0, maximum: 500)
+  "Precio por km (US$)."
+  perKm: Float
+  route: RoutePricesInput
+}
+
+input FarePriceInput {
+  cabinClass: CabinClass!
+  fareBrand: String!
+  "0,5–10."
+  multiplier: Float!
+}
+
+input PromotionAgreementInput {
+  partnerId: String!
+  allowsPromotions: Boolean!
+  maxDiscountPercentage: Float!
+  enabledDestinations: [String!]
+  enabledRoutes: [String!]
+  enabledCabins: [CabinClass!]
+  validUntil: Date
+  comboConditions: String
+}
+
+"Un solo «Guardar» de la pantalla: precios que cambian y, opcionalmente, el acuerdo de promociones."
+input SavePricesInput {
+  prices: [FarePriceInput!]
+  "Tarifa base y/o precio exacto de una ruta (P-1)."
+  pricing: PricingInput
+  promotion: PromotionAgreementInput
+}
+
+type PriceChange {
+  id: UUID!
+  cabinClass: CabinClass!
+  fareBrand: String!
+  oldMultiplier: Float!
+  newMultiplier: Float!
+  changedBy: UUID!
+  changedAt: DateTime!
+}
+
+type PriceChangePage {
+  items: [PriceChange!]!
+  nextCursor: String
+}
+
+enum Weekday {
+  SUN
+  MON
+  TUE
+  WED
+  THU
+  FRI
+  SAT
+}
+
+input ScheduledRouteInput {
+  origin: IataCode!
+  destination: IataCode!
+  "HH:mm local en el origen."
+  outboundDepartureLocal: String! @constraint(pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$")
+  "HH:mm local en el destino."
+  inboundDepartureLocal: String! @constraint(pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$")
+  weekdays: [Weekday!]! @constraint(minItems: 1, maxItems: 7)
+  aircraftType: String
+  aircraft: [String!]
+}
+
+type RouteLeg {
+  flightNumber: String!
+  origin: IataCode!
+  destination: IataCode!
+  departureLocal: String!
+  arrivalLocal: String!
+  arrivalDayOffset: Int!
+  "Días en que sale este tramo: la vuelta puede salir días después de la ida."
+  weekdays: [Weekday!]
+}
+
+type ScheduledRoute {
+  routeId: String!
+  origin: IataCode!
+  destination: IataCode!
+  outbound: RouteLeg!
+  inbound: RouteLeg!
+  weekdays: [Weekday!]!
+  aircraftType: String!
+  aircraft: [String!]!
+  distanceKm: Int!
+  durationMinutes: Int!
+  "Días entre la salida de la ida y la de la vuelta (0 = el mismo día)."
+  returnDelayDays: Int
+  "Minutos que el avión pasa en tierra en el destino antes de la vuelta."
+  groundMinutes: Int
+  "Tiempo mínimo en tierra de su tipo de avión."
+  turnaroundMinutes: Int
+  source: String!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+"Aeropuerto del catálogo (M-1). Su dueño es MS.G.Schedule."
+type Airport {
+  code: IataCode!
+  city: String!
+  name: String!
+  "ISO 3166-1 alfa-2 (EC, CO, US…)."
+  country: String!
+  province: String
+  lat: Float!
+  lon: Float!
+  "Desfase fijo respecto de UTC, en minutos (−300 = UTC−5)."
+  utcOffsetMinutes: Int!
+  "false: no se ofrece para rutas nuevas; las que ya lo usan siguen."
+  active: Boolean!
+  updatedAt: DateTime
+}
+
+input AirportInput {
+  city: String!
+  name: String!
+  country: String!
+  province: String
+  lat: Float!
+  lon: Float!
+  utcOffsetMinutes: Int!
+  active: Boolean
+}
+
+input CreateAirportInput {
+  code: IataCode!
+  city: String!
+  name: String!
+  country: String!
+  province: String
+  lat: Float!
+  lon: Float!
+  utcOffsetMinutes: Int!
+  active: Boolean
+}
+
+input AircraftInput {
+  aircraftType: String!
+  base: IataCode!
+}
+
+type Aircraft {
+  registration: String!
+  aircraftType: String!
+  base: IataCode!
+  "IN_SERVICE o AVAILABLE."
+  status: String!
+  routes: [String!]!
+  totalSeats: Int!
+  source: String!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+type CabinSeats {
+  cabinClass: CabinClass!
+  seats: Int!
+}
+
+type AircraftTypeInfo {
+  aircraftType: String!
+  registrationPrefix: String!
+  seats: [CabinSeats!]!
+  totalSeats: Int!
+  maxRouteKm: Int
+  turnaroundMinutes: Int!
+  inFleet: Int!
+  "Distribución de cada cabina (M-2)."
+  cabins: [CabinLayoutInfo!]!
+  "NETWORK: de la red base · ADMIN: creado en el panel."
+  source: String
+}
+
+type CabinLayoutInfo {
+  cabinClass: CabinClass!
+  seats: Int!
+  "Asientos por fila separados por pasillo: 2-2, 1-2-1, 3-3…"
+  configuration: String!
+  "Letras por fila; - es el pasillo."
+  layout: String!
+  firstRow: Int!
+  lastRow: Int!
+  exitRows: [Int!]!
+  extraLegroomRows: [Int!]!
+}
+
+input CabinSeatsInput {
+  seats: Int!
+  "Business: 2-2, 1-2-1 o 2-2-2 · Economy: 2-3, 3-3, 2-4-2 o 3-3-3"
+  configuration: String!
+}
+
+input AircraftTypeInput {
+  "HC- + una letra."
+  registrationPrefix: String!
+  "Alcance en km; null = sin límite."
+  maxRouteKm: Int
+  turnaroundMinutes: Int!
+  business: CabinSeatsInput!
+  economy: CabinSeatsInput!
+}
+
+input CreateAircraftTypeInput {
+  aircraftType: String!
+  registrationPrefix: String!
+  maxRouteKm: Int
+  turnaroundMinutes: Int!
+  business: CabinSeatsInput!
+  economy: CabinSeatsInput!
+}
+
+type FleetFlight {
+  flightNumber: String!
+  date: Date!
+  routeId: String!
+  origin: IataCode!
+  destination: IataCode!
+  departureAt: DateTime!
+  arrivalAt: DateTime!
+}
+
+type FleetAircraftDay {
+  registration: String!
+  aircraftType: String!
+  base: IataCode!
+  flights: [FleetFlight!]!
+}
+
+type FleetSchedule {
+  date: Date!
+  totalFlights: Int!
+  aircraft: [FleetAircraftDay!]!
+}
+
+type FlightAssistanceItem {
+  bookingId: UUID!
+  pnr: String!
+  passengerId: String!
+  passengerName: String!
+  segmentId: String!
+  seatNumber: String
+  assistance: PassengerAssistance!
+}
+
+input AssistanceReadyInput {
+  passengerId: String!
+  segmentId: String!
+  ready: Boolean!
+}
+
+type RouteSales {
+  origin: IataCode!
+  destination: IataCode!
+  bookings: Int!
+  revenue: Decimal!
+}
+
+type ChannelCount {
+  web: Int!
+  booking: Int!
+}
+
+type AdminIndicators {
+  generatedAt: DateTime!
+  totalBookings: Int!
+  bookingsByChannel: ChannelCount!
+  totalPassengers: Int!
+  revenue: MoneyAmount!
+  refundsCalculated: MoneyAmount
+  byRoute: [RouteSales!]!
+  usersTotal: Int!
+  customers: Int!
+  admins: Int!
+  flightsToday: Int!
+}
+
+type EventDelivery {
+  subscriptionId: UUID!
+  target: String
+  outcome: String!
+  httpStatus: Int
+  attempts: Int!
+  nextRetryAt: DateTime
+}
+
+type EventHistoryItem {
+  seq: Int!
+  id: String!
+  type: String!
+  subject: String
+  time: DateTime!
+  correlationId: String
+  "true si puede salir a Booking."
+  public: Boolean!
+  "null en los eventos con datos de salud."
+  data: JSON
+  deliveries: [EventDelivery!]!
+}
+
+type EventHistoryPage {
+  items: [EventHistoryItem!]!
+  nextCursor: String
+}
+
+"Canal de la venta."
+enum SalesChannelCode {
+  WEB
+  BOOKING
+}
+
+input AdminBookingFilterInput {
+  "PNR, orden de Booking (`partnerOrderId`) o referencia del pago de la reserva, exactos."
+  reference: String
+  status: BookingStatus
+  channel: SalesChannelCode
+  createdFrom: Date
+  createdTo: Date
+}
+
+type AdminBookingSummary {
+  bookingId: UUID!
+  pnr: String!
+  status: BookingStatus!
+  channel: SalesChannelCode!
+  partnerId: String
+  "Orden de Booking."
+  partnerOrderId: String
+  origin: IataCode
+  destination: IataCode
+  departureAt: DateTime
+  passengerCount: Int!
+  grandTotal: MoneyAmount!
+  "Suma de los reembolsos (calculados o ejecutados); null si no hay."
+  refundTotal: Decimal
+  createdAt: DateTime!
+}
+
+type AdminBookingPage {
+  nextCursor: String
+  items: [AdminBookingSummary!]!
+}
+
+type AdminSalesChannel {
+  partnerId: String
+  partnerOrderId: String
+  packageId: String
+  promotionApplied: Boolean
+  discountPercentage: Float
+}
+
+"Tarifa comprada por itinerario."
+type AdminFare {
+  itineraryId: String!
+  cabinClass: CabinClass!
+  fareBrand: String!
+  segmentIds: [String!]!
+  isRefundable: Boolean!
+  isChangeable: Boolean!
+  price: MoneyAmount!
+}
+
+"Referencia de pago registrada por la reserva (uso único en todo el sistema)."
+type AdminPayment {
+  paymentReference: String!
+  "BOOKING_PROTOTIPO (cobra Booking) o AIRLINE_DIRECT (Payment API de la web)."
+  provider: String!
+  "BOOKING, SEATS, BAGGAGE o DATE_CHANGE."
+  operation: String!
+  amount: MoneyAmount!
+  claimedAt: DateTime!
+}
+
+type AdminBooking {
+  bookingId: UUID!
+  pnr: String!
+  status: BookingStatus!
+  channel: SalesChannelCode!
+  "Dueño: el `sub` del usuario web o `partner:<client_id>:<X-User-Id>`."
+  ownerId: String!
+  "Usuario de Booking (X-User-Id) cuando la vendió un partner."
+  partnerUserId: String
+  salesChannel: AdminSalesChannel
+  paymentReference: String
+  grandTotal: MoneyAmount!
+  createdAt: DateTime!
+  updatedAt: DateTime
+  itineraries: [ItineraryOption!]!
+  passengers: [Passenger!]!
+  fares: [AdminFare!]!
+  tickets: [Ticket!]!
+  refunds: [Refund!]!
+  payments: [AdminPayment!]!
+  changes: [BookingChange!]!
+  "Pasajeros con asistencia médica (solo el id: es un dato de salud)."
+  passengersWithAssistance: [String!]!
+  "Historial (O-2): sus sagas con los pasos y sus eventos con las entregas a Booking. → MS.Admin getAdminBookingTimeline"
+  timeline: AdminBookingTimeline!
+}
+
+"Reporte de ventas (panel O-3). Montos en `currency` con 2 decimales; neto = cobrado − reembolsado."
+type SalesReport {
+  from: Date!
+  to: Date!
+  currency: CurrencyCode!
+  generatedAt: DateTime!
+  totals: SalesTotals!
+  byChannel: [SalesByChannel!]!
+  byDay: [SalesByDay!]!
+  byRoute: [SalesByRoute!]!
+  bookingSettlement: BookingSettlement!
+}
+
+type SalesTotals {
+  bookings: Int!
+  cancelled: Int!
+  passengers: Int!
+  charged: Decimal!
+  refunded: Decimal!
+  net: Decimal!
+}
+
+type SalesByChannel {
+  channel: SalesChannelCode!
+  bookings: Int!
+  charged: Decimal!
+  refunded: Decimal!
+  net: Decimal!
+}
+
+type SalesByDay {
+  date: Date!
+  channel: SalesChannelCode!
+  bookings: Int!
+  charged: Decimal!
+}
+
+type SalesByRoute {
+  origin: IataCode!
+  destination: IataCode!
+  bookings: Int!
+  passengers: Int!
+  charged: Decimal!
+}
+
+"Liquidación con Booking (canal BOOKING): lo que cobró Booking, lo reembolsado (lo ejecuta Booking) y el neto a favor de EcoAirlines."
+type BookingSettlement {
+  partnerId: String!
+  bookings: Int!
+  charged: Decimal!
+  refunded: Decimal!
+  penalties: Decimal!
+  net: Decimal!
+  pendingRefunds: PendingRefunds!
+  items: [SettlementItem!]!
+}
+
+"Reembolsos calculados que todavía ejecuta Booking."
+type PendingRefunds {
+  count: Int!
+  amount: Decimal!
+}
+
+type SettlementItem {
+  bookingId: UUID!
+  pnr: String!
+  partnerOrderId: String
+  paymentReference: String!
+  status: BookingStatus!
+  createdAt: DateTime!
+  charged: Decimal!
+  refunded: Decimal!
+  penalty: Decimal!
+  net: Decimal!
+}
+
+"Historial de una reserva (panel O-2). Nunca trae la entrada ni el resultado de una saga (datos personales y de salud)."
+type FlightDelayImpact {
+  flightNumber: String!
+  date: Date!
+  delayMinutes: Int!
+  scheduledDepartureAt: DateTime!
+  scheduledArrivalAt: DateTime!
+  estimatedDepartureAt: DateTime!
+  estimatedArrivalAt: DateTime!
+  aircraft: DelayImpactAircraft!
+  "Siguiente vuelo del mismo avión (ese día o los 2 siguientes); null si no tiene."
+  nextFlight: DelayImpactNextFlight
+  bookings: Int!
+  passengers: Int!
+  tightConnections: [TightConnection!]!
+}
+
+type DelayImpactAircraft {
+  registration: String!
+  aircraftType: String!
+  turnaroundMinutes: Int!
+}
+
+type DelayImpactNextFlight {
+  flightNumber: String!
+  date: Date!
+  origin: String!
+  destination: String!
+  scheduledDepartureAt: DateTime!
+  "Salida vigente (la estimada si ya está retrasado)."
+  departureAt: DateTime!
+  status: FlightOperationalStatus!
+  "Cuándo estaría listo el avión con el retraso."
+  readyAt: DateTime!
+  conflict: Boolean!
+  "Minutos que habría que atrasar este vuelo para que el avión llegue a tiempo."
+  suggestedDelayMinutes: Int
+}
+
+type TightConnection {
+  bookingId: UUID!
+  pnr: String!
+  channel: String!
+  "CONNECTION (escala, mínimo 60 min) o RETURN (vuelta, mínimo 120 min)."
+  kind: String!
+  nextFlightNumber: String!
+  nextDepartureAt: DateTime!
+  availableMinutes: Int!
+  requiredMinutes: Int!
+}
+
+type AdminBookingTimeline {
+  sagas: [AdminSaga!]!
+  "Eventos de la reserva, del más reciente al más antiguo, con cada entrega a los suscriptores."
+  events: [EventHistoryItem!]!
+}
+
+type AdminSaga {
+  sagaId: String!
+  "CREATE_BOOKING, ISSUE_TICKETS, CANCEL_BOOKING, CHECK_IN…"
+  type: String!
+  "RUNNING, COMPLETED, COMPENSATING, COMPENSATED o FAILED."
+  status: String!
+  "X-Correlation-Id del proceso: con él se busca la traza en Telemetría."
+  correlationId: String!
+  parentSagaId: String
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  errorCode: String
+  steps: [AdminSagaStep!]!
+}
+
+type AdminSagaStep {
+  name: String!
+  "STARTED, DONE o COMPENSATED."
+  status: String!
+  at: DateTime!
+}
+
+type Telemetry {
+  "→ MS.Admin getServicesHealth"
+  services: [ServiceHealth!]!
+  "→ MS.Admin getLatency"
+  latency(from: DateTime, to: DateTime): [ServiceLatency!]!
+  "Todo lo que generó un proceso, por su X-Correlation-Id. → MS.Admin getCorrelationTrace"
+  trace(
+    correlationId: String!
+    "Rango de búsqueda (O-2). Sin él (T-2), la ventana sale de las sagas y eventos del proceso ±10 min; sin ellos, las últimas 3 h."
+    from: DateTime
+    to: DateTime
+  ): CorrelationTrace
+  "Recorrido de un proceso de servicio en servicio, desde Tempo (T-4). Sin trazas: null. → MS.Admin getJourney"
+  journey(correlationId: String!, from: DateTime, to: DateTime): Journey
+  "Mapa del sistema en vivo: quién llama a quién en los últimos 5 minutos (T-4). → MS.Admin getSystemMap"
+  systemMap: SystemMap!
+  "→ MS.Admin getQueues"
+  queues: [QueueStats!]!
+  "→ MS.Admin getAlerts"
+  alerts: [Alert!]!
+  "→ MS.Admin getBookingIntegration"
+  bookingIntegration: BookingIntegration!
+}
+
+type ServiceHealth {
+  service: String!
+  status: ServiceState!
+  latencyMs: Int
+  version: String
+  checkedAt: DateTime!
+}
+
+type ServiceLatency {
+  service: String!
+  p50Ms: Float!
+  p95Ms: Float!
+  p99Ms: Float!
+  requests: Int!
+  errorRate: Float!
+}
+
+type TraceStep {
+  timestamp: DateTime!
+  service: String!
+  operation: String!
+  status: String!
+  latencyMs: Int!
+  requestId: String
+  traceId: String
+}
+
+type SagaSummary {
+  sagaId: String!
+  type: String!
+  status: String!
+}
+
+type CorrelationTrace {
+  correlationId: String!
+  "Dónde se buscaron los pasos en Loki (T-2)."
+  window: TraceWindow
+  steps: [TraceStep!]!
+  "Si Loki no respondió a tiempo, por qué faltan los pasos (las sagas y los eventos sí vienen)."
+  stepsError: String
+  sagas: [SagaSummary!]!
+  events: [EventHistoryItem!]!
+}
+
+type TraceWindow {
+  from: DateTime!
+  to: DateTime!
+  "RANGE: el rango pedido · RECORDS: sus sagas y eventos ±10 min · DEFAULT: las últimas 3 h"
+  source: String!
+}
+
+"Recorrido de un proceso (T-4): nodos por capa y saltos en orden de tiempo. Sin datos personales."
+type Journey {
+  correlationId: String!
+  startedAt: DateTime
+  durationMs: Float!
+  traces: Int!
+  window: TraceWindow
+  nodes: [JourneyNode!]!
+  hops: [JourneyHop!]!
+  truncated: Boolean!
+}
+
+type JourneyNode {
+  id: String!
+  "CLIENT, GATEWAY, RESPONSE, ESB, MANAGEMENT o EXTERNAL"
+  layer: String!
+}
+
+type JourneyHop {
+  sequence: Int!
+  from: String!
+  to: String!
+  operation: String!
+  "Milisegundos desde el inicio del proceso."
+  startMs: Float!
+  durationMs: Float!
+  "OK o ERROR"
+  status: String!
+  httpStatus: Int
+  traceId: String!
+}
+
+type TraceProgress {
+  correlationId: String!
+  "El recorrido completo hasta ahora."
+  journey: Journey!
+  "Los saltos que no estaban en el envío anterior (al suscribirse, todos)."
+  newHops: [JourneyHop!]!
+}
+
+type SystemMap {
+  generatedAt: DateTime!
+  windowMinutes: Int!
+  edges: [SystemMapEdge!]!
+}
+
+type SystemMapEdge {
+  from: String!
+  to: String!
+  requestsPerMinute: Float!
+  errorsPerMinute: Float!
+  p95Ms: Float
+}
+
+type QueueStats {
+  queue: String!
+  messages: Int!
+  consumers: Int!
+  deadLetters: Int
+}
+
+type Alert {
+  id: String!
+  rule: String!
+  severity: AlertSeverity!
+  service: String
+  message: String
+  startedAt: DateTime!
+}
+
+type DeliveryStats {
+  subscriptions: Int!
+  pending: Int!
+  retrying: Int!
+  exhaustedLast24h: Int!
+  deliveredLast24h: Int!
+  lastDeliveredAt: DateTime
+}
+
+type BookingIntegration {
+  partnerId: String!
+  lastTokenAt: DateTime
+  webhooks: DeliveryStats!
+  lastStockPushAt: DateTime
+  pendingStockPushes: Int!
+  lastInboundEventAt: DateTime
+}

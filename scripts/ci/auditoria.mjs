@@ -7,14 +7,9 @@
 import { execSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 
-const EXCEPCIONES = [
-  {
-    aviso: 'GHSA-c4qx-w738-7hr3',
-    paquete: '@graphql-tools/utils (vía @nestjs/graphql)',
-    hasta: '2026-11-18',
-    motivo: 'La corrección llega con @nestjs/graphql 14.2.0, publicada el 04/11: se puede usar desde el 18/11 (regla de las 2 semanas).',
-  },
-];
+// Ninguna vigente. La última (GHSA-c4qx-w738-7hr3, @graphql-tools/utils) se cerró el 29/11 con @nestjs/graphql 14.2.0 y
+// @graphql-tools/utils 12.1.0 en packages/graphql-bff.
+const EXCEPCIONES = [];
 
 const nombre = process.argv[2] ?? 'raíz';
 const hoy = new Date().toISOString().slice(0, 10);

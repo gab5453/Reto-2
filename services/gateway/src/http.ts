@@ -3,17 +3,19 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import helmet from 'helmet';
 import { CORS_ALLOWED_HEADERS, CORS_EXPOSED_HEADERS, earlyErrorHandler, type SecurityConfig } from '@ecoairlines/shared/respuesta/index.js';
 
-export const GRAPHQL_PATH = '/api/graphql';
 export const DOCS_PATH = '/api/docs';
+/** Rutas GraphQL: la que se mantiene (D61) y las de los dos BFF (D58). El gateway solo las enruta. */
+export const GRAPHQL_PATHS = ['/api/graphql', '/api/bff/web/graphql', '/api/bff/admin/graphql'];
+/** El REST del BFF Móvil (D62): también solo se enruta. */
+export const MOVIL_PATH = '/api/bff/movil';
 
 /**
  * Endurecimiento HTTP del gateway (la única puerta pública): lo mismo que los MS de respuesta (`http-security.ts` de shared),
  * con tres diferencias:
  * - Swagger UI (`/api/docs`) carga sus scripts y estilos del mismo origen: su CSP es la de helmet por defecto; el resto solo
  *   devuelve JSON (`default-src 'none'`).
- * - La fachada REST reenvía el cuerpo **tal cual** (JSON o el formulario de `/oauth2/token`): el MS lo valida contra el
- *   contrato. GraphQL lee JSON.
- * - CORS admite además la cabecera `Apollo-Require-Preflight` (protección CSRF de Apollo para las queries por GET).
+ * - La fachada REST y los BFF reciben el cuerpo **tal cual**: el MS y el BFF Móvil lo validan contra su contrato y el BFF GraphQL lee su JSON.
+ * - CORS admite además la cabecera `Apollo-Require-Preflight` (protección CSRF de Apollo, en los BFF, para las queries por GET).
  * Debe aplicarse antes de `app.init()`.
  */
 export function applyGatewaySecurity(app: NestExpressApplication, config: SecurityConfig): void {
@@ -31,8 +33,7 @@ export function applyGatewaySecurity(app: NestExpressApplication, config: Securi
     credentials: false,
     maxAge: 600,
   });
-  app.use(GRAPHQL_PATH, express.json({ limit: config.bodyLimit }));
-  // Cualquier tipo de contenido: el MS de respuesta decide qué acepta (415/400 según su contrato).
-  app.use(['/api/v2', '/oauth2'], express.raw({ type: () => true, limit: config.bodyLimit }));
+  // Cualquier tipo de contenido: el MS de respuesta o el BFF decide qué acepta (415/400 según su contrato).
+  app.use(['/api/v2', '/oauth2', ...GRAPHQL_PATHS, MOVIL_PATH], express.raw({ type: () => true, limit: config.bodyLimit }));
   app.use(earlyErrorHandler);
 }

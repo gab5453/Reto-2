@@ -48,7 +48,7 @@ test('E-2: dos personas toman el mismo asiento; la segunda recibe el aviso y eli
   let holdDelNavegador: string | undefined;
   let comproElNavegador = false;
   page.on('response', async (response) => {
-    if (!response.url().includes('/api/graphql') || !(response.request().postData() ?? '').includes('holdInventory')) return;
+    if (!response.url().includes('/api/bff/web/graphql') || !(response.request().postData() ?? '').includes('holdInventory')) return;
     holdDelNavegador = ((await response.json().catch(() => null)) as { data?: { holdInventory?: { holdId: string } } } | null)?.data?.holdInventory?.holdId ?? holdDelNavegador;
   });
 

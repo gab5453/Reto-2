@@ -31,7 +31,11 @@ describe('useLiveSubscription', () => {
     expect(result.current).toBe('connecting');
     act(() => ultimo.opened());
     expect(result.current).toBe('live');
-    expect(abrir).toHaveBeenCalledWith('t-1', 'subscription { x }', { id: 'c-1' }, expect.anything(), expect.any(Function));
+    expect(abrir).toHaveBeenCalledWith('t-1', 'subscription { x }', { id: 'c-1' }, expect.anything(), expect.any(Function), 'web');
+  });
+  it('BFF-3: las vistas del panel se suscriben al BFF Admin', () => {
+    renderHook(() => useLiveSubscription('t-1', 'subscription { x }', {}, vi.fn(), true, 'admin'));
+    expect(abrir).toHaveBeenCalledWith('t-1', 'subscription { x }', {}, expect.anything(), expect.any(Function), 'admin');
   });
   it('cada envío del servidor llega a onData', () => {
     const onData = vi.fn();

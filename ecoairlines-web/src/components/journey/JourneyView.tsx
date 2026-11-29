@@ -49,6 +49,7 @@ export function JourneyView({ correlationId, range = {} }: { correlationId: stri
     { correlationId },
     (data) => setLive({ key, journey: data.traceProgress.journey, added: data.traceProgress.newHops.length }),
     follow,
+    'admin',
   );
   const fallback = status === 'fallback';
 

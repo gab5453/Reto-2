@@ -5,7 +5,7 @@ import { unauthenticated } from './errors.js';
 
 /**
  * Telemetría en tiempo real por WebSocket (PLAN_Telemetria_Asientos T-5, D-T13): las suscripciones `traceProgress` y
- * `liveSystemMap` del panel. El gateway no conoce Tempo ni Prometheus (solo habla con los MS de respuesta): **consulta a MS.Admin
+ * `liveSystemMap` del panel. El BFF Admin no conoce Tempo ni Prometheus (solo habla con los MS de respuesta): **consulta a MS.Admin
  * solo mientras hay alguien suscrito**, una sola vez por tema aunque haya varios suscriptores, y empuja a cada uno lo nuevo.
  *
  * - Un **tema** es una clave (`system-map`, `journey:<correlationId>`) con su consulta y su intervalo. Nace con el primer
@@ -151,7 +151,7 @@ class LiveTopic<T> {
   }
 }
 
-/** Los temas vivos del gateway (uno por clave). */
+/** Los temas vivos del BFF (uno por clave). */
 export class LiveTopics {
   private readonly topics = new Map<string, LiveTopic<any>>(); // eslint-disable-line @typescript-eslint/no-explicit-any
 

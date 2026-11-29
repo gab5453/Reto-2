@@ -1,7 +1,7 @@
 # Estilo, arquitectura, patrones y diseño — EcoAirlines Reto 2
 
-Cómo está construido el sistema y por qué. Revisado el **11/11/2026** sobre la rama `feature/v2-microservicios`.
-Diagramas de referencia (en esta carpeta): `arquitectura-microservicios-v6.png` y `modelo-conceptual-v6.png` (11/11/2026; en rojo, lo nuevo desde la v5). Las versiones anteriores están en `PLAN/` como historial.
+Cómo está construido el sistema y por qué. Revisado el **29/11/2026** (los 4 BFF, `PLAN/PLAN_RETO3_BFF.md`) sobre la rama `feature/v2-microservicios`.
+Diagramas de referencia (en esta carpeta): `arquitectura-microservicios-v8.png` y `modelo-conceptual-v8.png` (29/11/2026; en rojo, lo nuevo desde la v7: los 4 BFF, D58–D62). Las versiones anteriores están en `PLAN/` como historial.
 
 ---
 
@@ -12,7 +12,7 @@ Van de lo más general a lo más concreto:
 | Término | Qué es | Pregunta que responde | En este sistema |
 |---|---|---|---|
 | **Estilo arquitectónico** | La familia general de soluciones, con sus reglas | ¿Cómo se organiza el sistema en grande? | Microservicios en capas con un bus de servicios (ESB), en parte dirigido por eventos |
-| **Arquitectura** | La forma concreta del sistema: qué componentes hay, qué hace cada uno y cómo se conectan | ¿Qué piezas tiene **este** sistema? | 1 gateway, 5 MS de respuesta, 1 ESB, 9 MS de gestión, 2 externos, RabbitMQ, PostgreSQL, observabilidad (sección 3) |
+| **Arquitectura** | La forma concreta del sistema: qué componentes hay, qué hace cada uno y cómo se conectan | ¿Qué piezas tiene **este** sistema? | 1 gateway, 3 BFF, 5 MS de respuesta, 1 ESB, 9 MS de gestión, 2 externos, RabbitMQ, PostgreSQL, observabilidad (sección 3) |
 | **Patrón arquitectónico o de integración** | Una solución probada a un problema **entre** componentes | ¿Cómo resuelvo que un pago no se cobre dos veces, o que una reserva a medias se deshaga? | Saga, outbox transaccional, idempotencia, circuit breaker, API Gateway… (sección 4) |
 | **Patrón de diseño** | Una solución probada a un problema **dentro** del código de un componente | ¿Cómo cambio PostgreSQL por memoria en las pruebas sin tocar la lógica? | Repository, Adapter, Inyección de dependencias, Template method… (sección 5) |
 
@@ -71,12 +71,15 @@ versión nueva estuvo probada. Así Booking nunca se quedó sin servicio. Ver `P
 ### 3.1 Capas y componentes
 
 ```
-                Booking (B2B, REST)              Web y PWA (B2C, GraphQL + WebSocket)
-                        │                                     │
- ENTRADA       ┌────────┴─────────── Gateway (NestJS) ────────┴─────────┐   REST /api/v2 + GraphQL /graphql
-               │   valida JWT · rate limit · CORS · correlation ID      │   (Caddy delante: HTTPS)
-               └──────────────────────────┬─────────────────────────────┘
- RESPUESTA     MS.Vuelos · MS.Reservas · MS.Postventa · MS.Clientes · MS.Admin       arman la respuesta del canal
+        Booking (B2B, REST)      Web y PWA (GraphQL + WebSocket)      App móvil (REST, Reto 3)
+                │                    │ cliente      │ panel                   │
+ ENTRADA  ┌─────┴──────────────────── Gateway (NestJS) ─────────────────────────┴─────┐  (Caddy delante: HTTPS)
+          │ valida JWT · rate limit · CORS · correlation ID · ENRUTA (no resuelve)      │
+          └─────┬──────────────────┬──────────────────┬──────────────────┬───────────┘
+ BFF        fachada REST       bff-web            bff-admin          bff-movil          un backend por cliente
+            /api/v2/vuelos     GraphQL (CLIENTE)  GraphQL (ADMIN)    REST compacto      (D58–D62)
+                └──────────────────┴────────┬─────────┴──────────────────┘
+ RESPUESTA     MS.Vuelos · MS.Reservas · MS.Postventa · MS.Clientes · MS.Admin       validan y responden el contrato
                                           │  (solo hablan con el ESB)
  INTEGRACIÓN   ┌──────────────────────── ESB ───────────────────────────┐
                │ enrutador · orquestador de sagas · composición ·       │   REST · gRPC · SOAP · AMQP
@@ -88,13 +91,14 @@ versión nueva estuvo probada. Así Booking nunca se quedó sin servicio. Ver `P
  SOPORTE       RabbitMQ (eventos) · PostgreSQL · OpenTelemetry Collector → Tempo / Prometheus / Loki → Grafana
 ```
 
-El diagrama completo está en `arquitectura-microservicios-v6.png` y en `ARQUITECTURA.md` §2.
+El diagrama completo está en `arquitectura-microservicios-v8.png` y en `ARQUITECTURA.md` §2.
 
 ### 3.2 Responsabilidad de cada capa
 
 | Capa | Hace | No hace |
 |---|---|---|
-| **Gateway** (`services/gateway`) | Punto de entrada único: valida el token, limita la tasa, pone el correlation ID, traduce GraphQL a llamadas REST, mantiene las suscripciones WebSocket | Reglas de negocio; llamar al ESB o a un MS.G |
+| **Gateway** (`services/gateway`) | Punto de entrada único: valida el token, limita la tasa, pone el correlation ID y **enruta**: la fachada REST de Booking a los MS de respuesta, el GraphQL (HTTP y WebSocket) a bff-web o bff-admin y el REST móvil a bff-movil | Reglas de negocio; resolver GraphQL o agregar respuestas (Semana 8, §8.1; regla de arquitectura 9); llamar al ESB o a un MS.G |
+| **BFF** (`services/bff/*`, D58–D62) | Un backend por tipo de cliente: **Web** (GraphQL, solo CLIENTE), **Admin** (GraphQL, solo ADMIN: panel y observabilidad) y **Móvil** (REST, solo CLIENTE, vistas recortadas y agregadas, sin GraphQL). El de **Booking** es la fachada REST del gateway | Guardar datos; reglas de negocio; hablar con el ESB o un MS.G (regla 10) |
 | **MS de respuesta** (`services/respuesta/*`) | Arman la respuesta para el canal (formato del contrato v2, enlaces, mensajes), validan la entrada y revisan permisos por *scope* | Guardar datos; hablar con un MS.G |
 | **ESB** (`services/esb`) | Enruta, orquesta sagas, compone respuestas de varios MS.G, recibe eventos, aplica reglas comunes | Decidir reglas de negocio |
 | **MS.G** (`services/gestion/*`) | Las reglas de negocio y los datos de su dominio | Llamar a otro MS.G |
@@ -104,7 +108,8 @@ El diagrama completo está en `arquitectura-microservicios-v6.png` y en `ARQUITE
 | Protocolo | Dónde | Por qué |
 |---|---|---|
 | **REST + JSON (OpenAPI)** | Booking → gateway; entre capas; ESB → la mayoría de los MS.G | Estándar, fácil de documentar y de probar; es lo que pide el contrato de grupo |
-| **GraphQL** (+ WebSocket `graphql-ws`) | Web → gateway | La web pide exactamente los campos que dibuja, en una sola consulta; las suscripciones empujan cambios (T-5) |
+| **GraphQL** (+ WebSocket `graphql-ws`) | Web → gateway → bff-web (cliente) / bff-admin (panel) | La web pide exactamente los campos que dibuja, en una sola consulta; las suscripciones empujan cambios (T-5) |
+| **REST compacto** (`bff-movil.openapi.yaml`) | App móvil → gateway → bff-movil | Gama baja: menos bytes y menos viajes (búsqueda 13 KB contra 66 KB de la web; voucher en 1 petición contra 2), sin conexión abierta; la app no necesita una biblioteca GraphQL |
 | **gRPC (proto)** | ESB → MS.G.Offers | Búsqueda y precios: lo más llamado del sistema. Es binario, tipado y rápido |
 | **SOAP (WSDL)** | ESB → MS.G.PostSale | Integra un estilo de servicio heredado, como piden los requisitos del reto |
 | **AMQP + CloudEvents** (RabbitMQ) | Eventos entre el ESB y los MS.G | Lo que no necesita respuesta inmediata; desacopla en el tiempo; formato estándar de evento |
@@ -118,7 +123,7 @@ Cada contrato está en `contract/` y las pruebas validan que el código lo cumpl
 - **Copias de lectura:** Offers guarda una copia del catálogo de aeropuertos, tipos de avión y precios, que le llega por eventos de
   Schedule. Así una búsqueda no tiene que llamar a otro servicio.
 - **Dinero:** siempre en centavos enteros (`packages/shared/src/domain/money.ts`), nunca en decimales de punto flotante.
-- **Modelo conceptual:** `modelo-conceptual-v6.png`: catálogos de aeropuertos y tipos de avión, tarifa base y precio por ruta (en Schedule) y sus copias en Offers.
+- **Modelo conceptual:** `modelo-conceptual-v8.png` (los BFF no tienen datos propios): catálogos de aeropuertos y tipos de avión, tarifa base y precio por ruta (en Schedule) y sus copias en Offers; check-ins anulados (`voided_check_ins`, D56).
 
 ### 3.5 Despliegue
 
@@ -134,14 +139,29 @@ Para cada uno: **qué es**, **dónde está** y **por qué se usa**.
 
 ### 4.1 API Gateway
 - **Qué:** una sola puerta de entrada que oculta los servicios internos.
-- **Dónde:** `services/gateway` (`rest/`, `graphql/`), con Caddy delante.
-- **Por qué:** Booking y la web ven una sola URL, un solo contrato y un solo control de seguridad (JWT, rate limit, CORS).
+- **Dónde:** `services/gateway` (`rest/` para Booking y `bff/` para enrutar a los BFF), con Caddy delante.
+- **Por qué:** Booking, la web y la app ven una sola URL y un solo control de seguridad (JWT, rate limit, CORS). Desde BFF-1 el
+  gateway **solo enruta**: no resuelve campos GraphQL ni agrega respuestas, porque un gateway que agrega se vuelve un nuevo
+  monolito (Semana 8, §8.1). Lo comprueba la regla de arquitectura 9 (sin Apollo en el gateway).
 
 ### 4.2 Backend for Frontend (BFF)
-- **Qué:** una capa que arma la respuesta pensada para un canal.
-- **Dónde:** los 5 MS de respuesta, más el GraphQL del gateway para la web.
-- **Por qué:** Booking necesita el formato exacto del contrato v2; la web necesita otros campos. La lógica del canal no ensucia los
-  MS.G.
+- **Qué:** un backend dedicado a **un tipo de cliente** (Sam Newman): expone lo que ese cliente necesita, con la forma que le
+  conviene, y nada más.
+- **Dónde (D58–D62, `PLAN/PLAN_RETO3_BFF.md`):** cuatro BFF, cada uno con su contrato y su seguridad:
+
+  | BFF | Cliente | Contrato | Qué lo hace dedicado |
+  |---|---|---|---|
+  | **Booking** | Booking Central | `vuelos-openapi-v2.yaml` (`/api/v2/vuelos/*`) | La fachada REST del gateway: token de partner y el formato exacto del contrato del grupo |
+  | **Web** (`services/bff/web`) | Clientes en el navegador | `bff-web.graphql` | Solo rol CLIENTE; su esquema no tiene ni un campo del panel |
+  | **Admin** (`services/bff/admin`) | Administradores | `bff-admin.graphql` | Solo rol ADMIN; panel, operaciones y observabilidad (recorrido y mapa en vivo por WebSocket); sin compras |
+  | **Móvil** (`services/bff/movil`) | App React Native (Reto 3) | `bff-movil.openapi.yaml` | REST compacto para gama baja: respuestas recortadas y agregadas, sin WebSocket y sin GraphQL (regla 11) |
+
+- **Por qué:** cada cliente necesita cosas distintas y no deben mezclarse: Booking, el formato exacto del contrato; la web, sus
+  pantallas; el panel, la observabilidad; el teléfono, pocos bytes y pocos viajes. Son **contenedores separados** (D59): un fallo
+  o un despliegue de un BFF no afecta a la entrada de Booking.
+- **Corrección (29/11):** antes este documento decía que los 5 MS de respuesta eran BFF. No lo son: cuatro de ellos implementan el
+  contrato de Booking y los usa también la web, así que no son de un solo canal. Los MS de respuesta validan y responden el
+  contrato; los BFF adaptan para cada cliente. Ningún BFF tiene datos propios ni reglas de negocio (siguen en los MS.G y las sagas).
 
 ### 4.3 Enrutador basado en contenido (*Content-based router*)
 - **Qué:** decide a qué servicio va un mensaje según su contenido o su ruta.

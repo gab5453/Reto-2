@@ -21,10 +21,17 @@ export function LiveSystemMap() {
   const [map, setMap] = useState<SystemMap | null>(null);
   const [error, setError] = useState<unknown>(null);
   const busy = useRef(false);
-  const status = useLiveSubscription<{ liveSystemMap: SystemMap }>(token, SUBSCRIPTION, {}, (data) => {
-    setMap(data.liveSystemMap);
-    setError(null);
-  });
+  const status = useLiveSubscription<{ liveSystemMap: SystemMap }>(
+    token,
+    SUBSCRIPTION,
+    {},
+    (data) => {
+      setMap(data.liveSystemMap);
+      setError(null);
+    },
+    true,
+    'admin',
+  );
   const fallback = status === 'fallback';
 
   const load = useCallback(

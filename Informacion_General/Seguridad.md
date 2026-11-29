@@ -55,7 +55,8 @@ Qué protege hoy el sistema, qué riesgos se conocen y qué mejoras se pueden ha
 | `sanitize`: rechaza caracteres de control y claves `__proto__`/`constructor` (contaminación de prototipos) | `respuesta/http-security.ts` |
 | Errores con formato **ProblemDetails**: nunca un mensaje interno ni una traza; un error inesperado es `INTERNAL_ERROR` | `problem-details/`, `gateway/.../errors.ts` |
 | Gateway con **helmet** (CSP estricta, HSTS en producción) y **CORS** solo para la web publicada | `gateway/src/http.ts`, Caddy |
-| GraphQL: **profundidad máxima 10** y **complejidad máxima 1000**; introspección apagada en la nube | `gateway/src/graphql/limits.ts` |
+| GraphQL: **profundidad máxima 10** y **complejidad máxima 1000**; introspección apagada en la nube | `packages/graphql-bff/src/limits.ts` (bff-web y bff-admin) |
+| BFF por rol (D58): bff-web y bff-movil solo CLIENTE, bff-admin solo ADMIN (otro rol → `403`; por WebSocket, cierre `4403`); los campos del otro BFF **no existen** en su esquema; el gateway verifica el token del móvil en la puerta y el BFF lo vuelve a verificar | `packages/graphql-bff/src/context.ts`, `services/bff/movil/src/app.ts`, `services/gateway/src/bff/` |
 | Web (Static Web App): cabeceras `X-Content-Type-Options`, `X-Frame-Options: DENY` y `Referrer-Policy` | `ecoairlines-web/public/staticwebapp.config.json` |
 
 ### 1.5 Infraestructura

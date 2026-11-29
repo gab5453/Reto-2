@@ -1,7 +1,10 @@
 import { lastSaleDate, todayIso } from '../lib/format';
-import { graphql } from './client';
+import { type GraphqlOptions, graphql as clientGraphql } from './client';
 import { ITINERARY, MONEY, PASSENGER, TICKET } from './operations';
 import type { BoardingPass, BookingStatus, CabinClass, CheckInResponse, FlightOperationalStatus, ItineraryOption, MoneyAmount, PassengerItem, Ticket } from './types';
+
+/** Todo el panel va al BFF Admin (`/api/bff/admin/graphql`, D58): solo acepta administradores. */
+const graphql = <T>(query: string, variables: Record<string, unknown> = {}, options: GraphqlOptions = {}) => clientGraphql<T>(query, variables, { ...options, bff: 'admin' });
 
 /*
  * Administración sobre el GraphQL del gateway (`@auth(scopes: [ECOAIRLINES_ADMIN])` o `FLIGHTS_OPS`; → MS.Admin y MS.Vuelos).

@@ -9,6 +9,15 @@ x-imagen: &imagen
   pull_policy: missing
 
 services:
+  bff-web:
+    <<: *imagen
+    image: ghcr.io/${GHCR_OWNER:-gab5453}/ecoairlines-bff-web:${IMAGE_TAG:?falta IMAGE_TAG (sha del commit)}-arm64
+  bff-admin:
+    <<: *imagen
+    image: ghcr.io/${GHCR_OWNER:-gab5453}/ecoairlines-bff-admin:${IMAGE_TAG:?falta IMAGE_TAG (sha del commit)}-arm64
+  bff-movil:
+    <<: *imagen
+    image: ghcr.io/${GHCR_OWNER:-gab5453}/ecoairlines-bff-movil:${IMAGE_TAG:?falta IMAGE_TAG (sha del commit)}-arm64
   booking-simulado:
     <<: *imagen
     image: ghcr.io/${GHCR_OWNER:-gab5453}/ecoairlines-booking-simulado:${IMAGE_TAG:?falta IMAGE_TAG (sha del commit)}-arm64

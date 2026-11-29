@@ -3,6 +3,7 @@
   "files": [],
   "references": [
     { "path": "./packages/shared" },
+    { "path": "./packages/graphql-bff" },
     { "path": "./services/externos/booking-simulado" },
     { "path": "./services/gestion/ms-g-identity" },
     { "path": "./services/gestion/ms-g-schedule" },
@@ -20,6 +21,9 @@
     { "path": "./services/respuesta/ms-clientes" },
     { "path": "./services/respuesta/ms-admin" },
     { "path": "./services/gateway" },
+    { "path": "./services/bff/web" },
+    { "path": "./services/bff/admin" },
+    { "path": "./services/bff/movil" },
     { "path": "./services/externos/payment-api" }
   ]
 }

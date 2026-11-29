@@ -55,6 +55,8 @@ desktop.ini
 
 # Material del curso (solo referencia local; no se publica en el repositorio público)
 Informacion_General/*.pdf
+# El material del curso tampoco se publica si se guarda junto a los planes (repositorio público).
+PLAN/*.pdf
 
 # Resultados de las E2E (Playwright, E2E-1)
 playwright-report/

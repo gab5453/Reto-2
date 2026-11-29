@@ -1,0 +1,1003 @@
+# =====================================================================================================================
+# EcoAirlines — BFF Web (/api/bff/web/graphql) · contrato v1.0.0 · Reto 2, fase BFF-0 (PLAN/PLAN_RETO3_BFF.md)
+# =====================================================================================================================
+#
+# QUÉ ES
+#   El backend a la medida del CLIENTE en el navegador: búsqueda, ofertas, hold, reserva y pago, mis reservas, postventa,
+#   check-in, perfil y aviso en vivo (WebSocket `graphql-transport-ws`). Solo acepta tokens de usuario con rol CLIENTE.
+#   No contiene ni un campo del panel de administración (está en bff-admin.graphql).
+#
+# DE DÓNDE SALE
+#   Es un SUBCONJUNTO de contract/gateway.graphql (que sigue completo para /api/graphql, BFF-D3): mismos campos, argumentos,
+#   descripciones y directivas. Lo genera `node contract/tools/generar_bff_graphql.mjs`: NO editarlo a mano; los cambios se
+#   hacen en gateway.graphql y se regenera. Transporte, seguridad, idempotencia y errores: los del encabezado de gateway.graphql.
+#   Cada campo llama a UN microservicio de respuesta (→ MS.<servicio> <operationId>), nunca al ESB ni a un MS.G.
+# =====================================================================================================================
+
+"La operación no requiere autenticación."
+directive @public on FIELD_DEFINITION
+
+"Requiere token de usuario válido que contenga TODOS los scopes indicados."
+directive @auth(scopes: [Scope!]!) on FIELD_DEFINITION
+
+"La mutation exige el argumento idempotencyKey (UUID) y aplica las reglas de idempotencia."
+directive @idempotent on FIELD_DEFINITION
+
+"Restricciones de validación equivalentes a las de OpenAPI."
+directive @constraint(pattern: String, minimum: Int, maximum: Int, minItems: Int, maxItems: Int) on ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION
+
+"UUID (RFC 4122)."
+scalar UUID
+
+"Fecha ISO-8601 (YYYY-MM-DD)."
+scalar Date
+
+"Fecha y hora ISO-8601 / RFC 3339."
+scalar DateTime
+
+"Código IATA de aeropuerto (^[A-Z]{3}$)."
+scalar IataCode
+
+"Código de moneda ISO-4217 (^[A-Z]{3}$)."
+scalar CurrencyCode
+
+"Monto decimal serializado como String (ej. \"125.40\")."
+scalar Decimal
+
+"URL absoluta."
+scalar URL
+
+"Objeto JSON libre (solo para los datos de un evento en el historial)."
+scalar JSON
+
+schema {
+  query: Query
+  mutation: Mutation
+  subscription: Subscription
+}
+
+type Query {
+  "Búsqueda de vuelos (multidestino). Requiere header X-Device-Fingerprint. → MS.Vuelos searchFlights"
+  searchFlights(input: SearchFlightsInput!): SearchResult! @public
+  "Aeropuertos de la red, para los buscadores (M-1; también los desactivados, con `active = false`). → MS.Vuelos listAirports"
+  airports: [Airport!]! @public
+  "Mapa de asientos con el estado de cada asiento. → MS.Vuelos getSeatMap"
+  seatMap(offerId: String!, segmentId: String!): SeatMap! @public
+  "Estado de un hold. → MS.Reservas getHold"
+  hold(holdId: UUID!): Hold! @auth(scopes: [FLIGHTS_READ])
+  "Reservas del usuario (paginado por cursor). → MS.Reservas listBookings"
+  bookings(filter: BookingFilterInput, limit: Int = 10 @constraint(minimum: 1, maximum: 50), cursor: String): BookingPage! @auth(scopes: [FLIGHTS_READ])
+  "Detalle de una reserva propia. → MS.Reservas getBooking"
+  booking(bookingId: UUID!): Booking! @auth(scopes: [FLIGHTS_READ])
+  "Alternativas para cambio de fecha. → MS.Postventa searchDateChange"
+  dateChangeOptions(bookingId: UUID!, input: DateChangeSearchInput!): [DateChangeOption!]! @auth(scopes: [FLIGHTS_READ])
+  "Estado operativo de un vuelo en una fecha. → MS.Vuelos getFlightStatus"
+  flightStatus(flightNumber: String!, date: Date!): FlightStatus! @public
+  "Datos del usuario del token (sin llamar a ningún servicio)."
+  me: CurrentUser! @auth(scopes: [])
+  "Perfil del cliente con su asistencia predeterminada; null si aún no lo guardó. → MS.Clientes getMyProfile"
+  myProfile: CustomerProfile @auth(scopes: [ECOAIRLINES_PROFILE])
+}
+
+type Mutation {
+  "Registro público (siempre CLIENTE). → MS.Clientes register"
+  register(input: RegisterInput!): AuthPayload! @public
+  "Inicio de sesión. → MS.Clientes login"
+  login(input: LoginInput!): AuthPayload! @public
+  "Crear o reemplazar el perfil. → MS.Clientes saveMyProfile"
+  saveMyProfile(input: CustomerProfileInput!): CustomerProfile! @auth(scopes: [ECOAIRLINES_PROFILE])
+  "Bloquea inventario y congela el precio. → MS.Reservas createHold"
+  holdInventory(idempotencyKey: UUID!, input: HoldInput!): Hold! @auth(scopes: [FLIGHTS_HOLD]) @idempotent
+  "Libera un hold anticipadamente. → MS.Reservas releaseHold"
+  releaseHold(holdId: UUID!): ReleaseHoldPayload! @auth(scopes: [FLIGHTS_HOLD])
+  """
+  Crea la reserva a partir de un hold, con asistencia médica opcional por pasajero. El pago es un `paymentReference`
+  autorizado por la Payment API, que el ESB captura. → MS.Reservas createWebBooking
+  """
+  createBooking(idempotencyKey: UUID!, input: CreateBookingInput!): CreateBookingPayload! @auth(scopes: [FLIGHTS_BOOK]) @idempotent
+  "Emite (o reintenta emitir) los boletos; idempotente (issued = 0 si ya estaban). → MS.Reservas issueTickets"
+  issueTickets(bookingId: UUID!): TicketIssuance! @auth(scopes: [FLIGHTS_BOOK])
+  "Cambia los asientos de uno o varios pasajeros (todos o ninguno). → MS.Reservas changeSeats"
+  changeSeats(idempotencyKey: UUID!, bookingId: UUID!, input: ChangeSeatsInput!): SeatChangeResult! @auth(scopes: [FLIGHTS_BOOK]) @idempotent
+  "Pide o cambia la asistencia médica de un pasajero. → MS.Reservas saveAssistance"
+  savePassengerAssistance(bookingId: UUID!, passengerId: String!, input: AssistanceInput!): PassengerAssistance! @auth(scopes: [FLIGHTS_BOOK])
+  "Quita la asistencia de un pasajero. → MS.Reservas deleteAssistance"
+  deletePassengerAssistance(bookingId: UUID!, passengerId: String!): Boolean! @auth(scopes: [FLIGHTS_BOOK])
+  "Agrega maletas extra. → MS.Postventa addBaggage"
+  addBaggage(idempotencyKey: UUID!, bookingId: UUID!, input: AddBaggageInput!): AddBaggagePayload! @auth(scopes: [FLIGHTS_BOOK]) @idempotent
+  "Confirma un cambio de fecha cotizado (changeOfferId). → MS.Postventa confirmDateChange"
+  confirmDateChange(idempotencyKey: UUID!, bookingId: UUID!, input: ConfirmDateChangeInput!): ConfirmDateChangePayload! @auth(scopes: [FLIGHTS_BOOK]) @idempotent
+  "Cancela la reserva con una cotización vigente (reasonCode CUSTOMER_REQUEST). → MS.Postventa cancelBooking"
+  cancelBooking(idempotencyKey: UUID!, bookingId: UUID!, input: CancelBookingInput!): CancelBookingPayload! @auth(scopes: [FLIGHTS_CANCEL]) @idempotent
+  "Check-in de la reserva (48 h antes; requiere boletos emitidos). → MS.Reservas checkIn"
+  checkIn(bookingId: UUID!): CheckInResult! @auth(scopes: [FLIGHTS_BOOK])
+}
+
+type Subscription {
+  "Eventos de las reservas del usuario (equivalente en tiempo real a los webhooks; filtrado por dueño)."
+  bookingEvents(events: [WebhookEventType!]): WebhookEvent! @auth(scopes: [FLIGHTS_READ])
+}
+
+enum Scope {
+  "flights:read"
+  FLIGHTS_READ
+  "flights:hold"
+  FLIGHTS_HOLD
+  "flights:book"
+  FLIGHTS_BOOK
+  "flights:cancel"
+  FLIGHTS_CANCEL
+  "flights:webhooks"
+  FLIGHTS_WEBHOOKS
+  "flights:ops (contrato v2; solo ADMIN)"
+  FLIGHTS_OPS
+  "flights:admin (contrato v2; solo ADMIN)"
+  FLIGHTS_ADMIN
+  "ecoairlines:profile (propio)"
+  ECOAIRLINES_PROFILE
+  "ecoairlines:admin (propio)"
+  ECOAIRLINES_ADMIN
+}
+
+"Códigos del ProblemDetails del contrato v2 y los propios que la web puede recibir."
+enum ProblemCode {
+  VALIDATION_FAILED
+  SEAT_TAKEN
+  AMOUNT_MISMATCH
+  BOOKING_NOT_CONFIRMED
+  BAGGAGE_LIMIT_EXCEEDED
+  CUTOFF_PASSED
+  FARE_NOT_CHANGEABLE
+  FLIGHT_ALREADY_DEPARTED
+  CHANGE_OFFER_EXPIRED
+  OFFER_NO_LONGER_AVAILABLE
+  QUOTE_EXPIRED
+  ALREADY_CANCELLED
+  RATE_LIMIT_EXCEEDED
+  INFANT_SEAT_NOT_ALLOWED
+  PAYMENT_REFERENCE_INVALID
+  PAYMENT_NOT_AUTHORIZED
+  PNR_CREATION_FAILED
+  TICKET_ISSUANCE_FAILED
+  TICKET_ALREADY_ISSUED
+  CHECK_IN_NOT_AVAILABLE
+  CHECK_IN_FAILED
+  BOARDING_PASS_NOT_AVAILABLE
+  SEAT_CABIN_MISMATCH
+  FLIGHT_STATUS_NOT_AVAILABLE
+  "Token ausente o inválido (401)."
+  UNAUTHENTICATED
+  "Scopes insuficientes (403)."
+  FORBIDDEN
+  "Recurso inexistente o ajeno (404)."
+  NOT_FOUND
+  "Error no controlado (500)."
+  INTERNAL_ERROR
+  IDEMPOTENCY_KEY_REUSED
+  PROVIDER_UNAVAILABLE
+  HOLD_EXPIRED
+  HOLD_ALREADY_CONSUMED
+  INFANT_WITHOUT_ADULT
+  PASSENGER_COUNT_MISMATCH
+  DOCUMENT_EXPIRED
+  PASSPORT_REQUIRED_INTERNATIONAL
+  BOOKING_NOT_CANCELLABLE
+  FLIGHT_CANCELLED
+  INVALID_STATUS_TRANSITION
+  PROMOTION_DISCOUNT_OUT_OF_RANGE
+  INVALID_CREDENTIALS
+  ACCOUNT_BLOCKED
+  EMAIL_ALREADY_REGISTERED
+  CANNOT_MODIFY_SELF
+  LAST_ADMIN
+  PARTNER_ALREADY_EXISTS
+  ROUTE_HAS_SOLD_SEATS
+  NOT_ENOUGH_AIRCRAFT
+  AIRCRAFT_IN_SERVICE
+  "M-1: el aeropuerto tiene rutas o aviones (no se borra ni cambia su geografía: se desactiva)."
+  AIRPORT_IN_USE
+  AIRPORT_ALREADY_EXISTS
+  "M-1: el aeropuerto está desactivado y no se usa en rutas nuevas."
+  AIRPORT_INACTIVE
+  AIRPORT_NOT_FOUND
+  "M-2: el tipo de avión tiene aviones o rutas (no cambia ni se borra, D-T7)."
+  AIRCRAFT_TYPE_IN_USE
+  AIRCRAFT_TYPE_ALREADY_EXISTS
+  AIRCRAFT_TYPE_NOT_FOUND
+  UNKNOWN_AIRCRAFT_TYPE
+  MULTIPLIER_OUT_OF_RANGE
+}
+
+"Resultado de una mutation que puede completarse de forma síncrona o asíncrona."
+enum OperationOutcome {
+  "Completada (equivale a HTTP 200/201)."
+  COMPLETED
+  "Aceptada y en proceso asíncrono (equivale a HTTP 202)."
+  ACCEPTED
+}
+
+enum CabinClass {
+  ECONOMY
+  PREMIUM_ECONOMY
+  BUSINESS
+  FIRST
+}
+
+enum FlightOperationalStatus {
+  SCHEDULED
+  BOARDING
+  DEPARTED
+  DELAYED
+  ARRIVED
+  CANCELLED
+  DIVERTED
+}
+
+enum SeatCharacteristic {
+  WINDOW
+  AISLE
+  EXTRA_LEGROOM
+  EMERGENCY_EXIT
+}
+
+"Máquina de estados del asiento (contrato v2 §10)."
+enum SeatStatus {
+  AVAILABLE
+  HELD
+  BOOKED
+  TICKETED
+  CHECKED_IN
+  BOARDED
+}
+
+enum HoldStatus {
+  HELD
+  RELEASED
+  EXPIRED
+  CONSUMED
+}
+
+enum PassengerType {
+  ADULT
+  YOUTH
+  CHILD
+  INFANT
+}
+
+enum DocumentType {
+  PASSPORT
+  NATIONAL_ID
+}
+
+enum Gender {
+  M
+  F
+  X
+}
+
+enum BookingStatus {
+  PENDING
+  PENDING_PAYMENT
+  TICKET_ISSUING
+  CONFIRMED
+  FAILED
+  CHANGE_PENDING
+  CANCELLATION_PENDING
+  CANCELLED
+}
+
+enum TicketStatus {
+  PENDING
+  ISSUING
+  ISSUED
+  FAILED
+  VOIDED
+  REFUNDED
+}
+
+enum TicketSegmentStatus {
+  PENDING
+  ISSUED
+  FAILED
+}
+
+enum CheckInStatus {
+  NOT_ELIGIBLE
+  AVAILABLE
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+}
+
+enum PassengerCheckInStatus {
+  CHECKED_IN
+  NOT_CHECKED_IN
+  FAILED
+}
+
+enum BarcodeType {
+  AZTEC
+  PDF417
+  QR
+}
+
+"Los valores REST llevan puntos (booking.confirmed), inválidos en enums GraphQL; el gateway los traduce."
+enum WebhookEventType {
+  BOOKING_CONFIRMED
+  BOOKING_FAILED
+  BOOKING_CHANGED
+  BOOKING_CANCELLED
+  BOOKING_BAGGAGE_ADDED
+  HOLD_EXPIRED
+  FLIGHT_SCHEDULE_CHANGED
+  FLIGHT_CANCELLED
+  BOOKING_TICKET_ISSUING
+  BOOKING_TICKET_ISSUED
+  BOOKING_TICKET_FAILED
+  BOOKING_CHECKED_IN
+  "hold.created (contrato v2)"
+  HOLD_CREATED
+  "booking.seat_changed (contrato v2)"
+  BOOKING_SEAT_CHANGED
+  "flight.status_changed (contrato v2)"
+  FLIGHT_STATUS_CHANGED
+}
+
+"Asistencia médica o de movilidad (códigos IATA). Dato de salud."
+enum AssistanceType {
+  "Silla de ruedas hasta la puerta"
+  WCHR
+  "No sube escaleras"
+  WCHS
+  "Inmóvil: ayuda hasta el asiento"
+  WCHC
+  "Discapacidad visual"
+  BLND
+  "Discapacidad auditiva"
+  DEAF
+  "Discapacidad intelectual o del desarrollo"
+  DPNA
+  "Caso médico"
+  MEDA
+}
+
+enum AssistanceStatus {
+  REQUESTED
+  READY
+}
+
+enum RoleName {
+  CUSTOMER
+  ADMIN
+}
+
+enum RefundStatus {
+  CALCULATED
+  SETTLED
+  NOT_REFUNDABLE
+}
+
+type MoneyAmount {
+  currency: CurrencyCode!
+  baseFare: Decimal
+  taxes: Decimal
+  total: Decimal!
+}
+
+input PassengerBreakdownInput {
+  adults: Int = 1 @constraint(minimum: 1)
+  youths: Int = 0 @constraint(minimum: 0)
+  children: Int = 0 @constraint(minimum: 0)
+  infants: Int = 0 @constraint(minimum: 0)
+}
+
+"Referencia a un pago autorizado por la Payment API. Este esquema nunca recibe datos de tarjeta."
+input PaymentReferenceInput {
+  "Identificador del pago devuelto por la Payment API (pay_…)."
+  paymentReference: String!
+}
+
+input SeatAssignmentInput {
+  segmentId: String!
+  seatNumber: String!
+}
+
+type SeatAssignment {
+  segmentId: String!
+  seatNumber: String!
+}
+
+input SearchFlightsInput {
+  itineraries: [SearchItineraryInput!]! @constraint(minItems: 1, maxItems: 6)
+  passengers: PassengerBreakdownInput!
+}
+
+input SearchItineraryInput {
+  origin: IataCode!
+  destination: IataCode!
+  departureDate: Date!
+}
+
+type SearchResult {
+  totalOffers: Int!
+  offers: [FlightOffer!]!
+}
+
+type Airline {
+  code: String
+  name: String
+}
+
+type FlightOffer {
+  offerId: String!
+  airline: Airline!
+  itineraries: [ItineraryOption!]!
+  grandTotal: MoneyAmount!
+}
+
+type ItineraryOption {
+  itineraryId: String!
+  totalDurationMinutes: Int!
+  stopsCount: Int!
+  segments: [FlightSegment!]!
+  pricingOptions: [CabinPricing!]!
+}
+
+type FlightSegment {
+  segmentId: String!
+  flightNumber: String!
+  departure: FlightEndpoint!
+  arrival: FlightEndpoint!
+  layoverMinutes: Int
+  "Código IATA de la aerolínea comercial."
+  marketingCarrier: String!
+  "Código IATA de la aerolínea que opera el vuelo."
+  operatingCarrier: String!
+  "Tipo de aeronave, cuando esté disponible."
+  aircraft: String
+  durationMinutes: Int
+  status: FlightOperationalStatus
+}
+
+type FlightEndpoint {
+  iataCode: IataCode!
+  at: DateTime!
+  terminal: String
+}
+
+type CabinPricing {
+  cabinClass: CabinClass!
+  fareBrand: String!
+  "Asientos AVAILABLE (el mismo valor que recibe Booking por gRPC)."
+  availableSeats: Int!
+  fareRules: FareRules!
+  baggageAllowance: BaggageAllowance!
+  extraCheckedBaggagePrice: MoneyAmount
+  pricePerPassengerType: [PassengerTypePrice!]!
+}
+
+type FareRules {
+  isRefundable: Boolean!
+  isChangeable: Boolean!
+}
+
+type BaggageAllowance {
+  personalItemIncluded: Boolean
+  carryOnIncluded: Int
+  checkedBaggageIncluded: Int
+}
+
+type PassengerTypePrice {
+  passengerType: PassengerType
+  price: MoneyAmount
+}
+
+"Mapa de asientos sin precios. Los asientos seleccionables deben corresponder a la cabina adquirida."
+type SeatMap {
+  segmentId: String!
+  cabins: [SeatMapCabin!]!
+}
+
+type SeatMapCabin {
+  cabinClass: CabinClass!
+  rows: [SeatRow!]!
+}
+
+type SeatRow {
+  rowNumber: Int!
+  seats: [Seat!]!
+}
+
+type Seat {
+  seatNumber: String!
+  "Atajo de v1: status == AVAILABLE."
+  isAvailable: Boolean!
+  characteristics: [SeatCharacteristic!]!
+  "Estado del asiento (contrato v2)."
+  status: SeatStatus!
+}
+
+input HoldInput {
+  offerId: String!
+  itinerarySelections: [ItinerarySelectionInput!]! @constraint(minItems: 1)
+  passengersBreakdown: PassengerBreakdownInput!
+  "Minutos que vive el hold (contrato v2)."
+  ttlMinutes: Int = 15 @constraint(minimum: 5, maximum: 30)
+}
+
+input ItinerarySelectionInput {
+  itineraryId: String!
+  cabinClass: CabinClass!
+  fareBrand: String!
+}
+
+"Unifica HoldResponse y HoldStatusResponse del contrato REST."
+type Hold {
+  holdId: UUID!
+  status: HoldStatus!
+  expiresAt: DateTime!
+  ttlMinutes: Int
+  remainingSeconds: Int!
+  lockedPrice: MoneyAmount!
+}
+
+type ReleaseHoldPayload {
+  holdId: UUID!
+  status: HoldStatus!
+}
+
+input CreateBookingInput {
+  holdId: UUID!
+  passengers: [PassengerInput!]! @constraint(minItems: 1, maxItems: 9)
+  payment: PaymentReferenceInput!
+  "Asistencia médica por pasajero (opcional; propia de EcoAirlines)."
+  assistance: [PassengerAssistanceInput!]
+}
+
+input PassengerInput {
+  passengerId: String!
+  passengerType: PassengerType!
+  "Obligatorio cuando passengerType = INFANT."
+  associatedAdultId: String
+  firstName: String!
+  lastName: String!
+  documentType: DocumentType!
+  documentNumber: String!
+  nationality: String!
+  documentExpiryDate: Date
+  birthDate: Date!
+  gender: Gender!
+  contact: ContactInput!
+  "Un INFANT no puede tener asientos asignados (INFANT_SEAT_NOT_ALLOWED)."
+  assignedSeats: [SeatAssignmentInput!]
+  extraBaggage: [ExtraBaggageInput!]
+}
+
+input ContactInput {
+  email: String!
+  phone: String!
+}
+
+input ExtraBaggageInput {
+  itineraryId: String!
+  quantity: Int! @constraint(minimum: 1)
+}
+
+type Passenger {
+  passengerId: String!
+  passengerType: PassengerType!
+  associatedAdultId: String
+  firstName: String!
+  lastName: String!
+  documentType: DocumentType!
+  documentNumber: String!
+  nationality: String!
+  documentExpiryDate: Date
+  birthDate: Date!
+  gender: Gender!
+  contact: Contact!
+  assignedSeats: [SeatAssignment!]!
+  extraBaggage: [ExtraBaggage!]!
+}
+
+type Contact {
+  email: String!
+  phone: String!
+}
+
+type ExtraBaggage {
+  itineraryId: String!
+  quantity: Int!
+}
+
+input BookingFilterInput {
+  pnr: String
+  status: BookingStatus
+  createdFrom: Date
+  createdTo: Date
+}
+
+type BookingPage {
+  "Cursor para la siguiente página; null cuando no hay más resultados."
+  nextCursor: String
+  items: [BookingSummary!]!
+}
+
+type BookingSummary {
+  bookingId: UUID!
+  pnr: String!
+  status: BookingStatus!
+  origin: IataCode
+  destination: IataCode
+  departureDate: Date
+  grandTotal: MoneyAmount!
+  "Navegación al detalle completo (misma validación de propiedad)."
+  booking: Booking!
+}
+
+"Detalle completo de la reserva. Nunca expone el ownerId ni el canal."
+type Booking {
+  bookingId: UUID!
+  pnr: String!
+  status: BookingStatus!
+  grandTotal: MoneyAmount!
+  createdAt: DateTime!
+  updatedAt: DateTime
+  itineraries: [ItineraryOption!]!
+  passengers: [Passenger!]!
+  changes: [BookingChange!]!
+  "→ MS.Reservas listTickets"
+  tickets: [Ticket!]! @auth(scopes: [FLIGHTS_READ])
+  "→ MS.Reservas getTicket (NOT_FOUND si no existe)"
+  ticket(ticketId: String!): Ticket! @auth(scopes: [FLIGHTS_READ])
+  "→ MS.Postventa getBaggageOptions"
+  baggageOptions: [BaggageOption!]! @auth(scopes: [FLIGHTS_READ])
+  "→ MS.Postventa getCancellationQuote (genera una cotización nueva en cada resolución)"
+  cancellationQuote: CancellationQuote! @auth(scopes: [FLIGHTS_READ])
+  "→ MS.Reservas listBoardingPasses"
+  boardingPasses: [BoardingPass!]! @auth(scopes: [FLIGHTS_READ])
+  "Asistencia médica de los pasajeros (dato de salud). → MS.Reservas listAssistance"
+  assistance: [PassengerAssistance!]! @auth(scopes: [FLIGHTS_READ])
+  "Reembolsos de la reserva (si se canceló). → MS.Reservas listRefunds"
+  refunds: [Refund!]! @auth(scopes: [FLIGHTS_READ])
+}
+
+type BookingChange {
+  changedAt: DateTime!
+  description: String
+}
+
+type CreateBookingPayload {
+  "COMPLETED = reserva creada y boletos emitidos (201); ACCEPTED = emisión en curso, TICKET_ISSUING (202)."
+  outcome: OperationOutcome!
+  booking: Booking!
+}
+
+type Ticket {
+  ticketId: String!
+  bookingId: UUID!
+  passengerId: String!
+  passengerName: String
+  eTicketNumber: String
+  status: TicketStatus!
+  issuedAt: DateTime
+  segments: [TicketSegment!]!
+  failureReason: String
+}
+
+type TicketSegment {
+  segmentId: String!
+  status: TicketSegmentStatus!
+  couponNumber: String
+  flightNumber: String
+  departureIataCode: IataCode
+  arrivalIataCode: IataCode
+  departureAt: DateTime
+  arrivalAt: DateTime
+  seatNumber: String
+}
+
+"Resultado de emitir boletos (contrato v2, TicketIssuanceResponse)."
+type TicketIssuance {
+  bookingId: UUID!
+  pnr: String!
+  status: BookingStatus!
+  tickets: [Ticket!]!
+  "Boletos emitidos en esta llamada (0 si ya estaban todos)."
+  issued: Int!
+}
+
+input ChangeSeatsInput {
+  seats: [SeatChangeItemInput!]! @constraint(minItems: 1)
+  "Requerido si el cambio tiene costo (paymentReference autorizado por la Payment API)."
+  payment: PaymentReferenceInput
+}
+
+input SeatChangeItemInput {
+  passengerId: String!
+  segmentId: String!
+  seatNumber: String!
+}
+
+type SeatChangeResult {
+  bookingId: UUID!
+  seats: [ChangedSeat!]!
+  amountCharged: MoneyAmount
+}
+
+type ChangedSeat {
+  passengerId: String!
+  segmentId: String!
+  previousSeatNumber: String
+  seatNumber: String!
+  status: SeatStatus!
+}
+
+input AssistanceInput {
+  type: AssistanceType!
+  needsCompanion: Boolean = false
+  notes: String @constraint(pattern: "^.{0,200}$")
+}
+
+input PassengerAssistanceInput {
+  passengerId: String!
+  type: AssistanceType!
+  needsCompanion: Boolean = false
+  notes: String @constraint(pattern: "^.{0,200}$")
+}
+
+type PassengerAssistance {
+  passengerId: String!
+  type: AssistanceType!
+  needsCompanion: Boolean!
+  notes: String
+  status: AssistanceStatus!
+  updatedAt: DateTime!
+}
+
+type BaggageOption {
+  passengerId: String!
+  itineraryId: String!
+  price: MoneyAmount!
+  maxAllowed: Int!
+  alreadyPurchased: Int!
+}
+
+input AddBaggageInput {
+  passengerId: String!
+  itineraryId: String!
+  quantity: Int! @constraint(minimum: 1)
+  payment: PaymentReferenceInput!
+}
+
+type BaggageAdded {
+  passengerId: String!
+  itineraryId: String!
+  totalBaggage: Int!
+}
+
+type AddBaggagePayload {
+  "COMPLETED = maleta agregada (200); ACCEPTED = en proceso (202)."
+  outcome: OperationOutcome!
+  "Presente cuando outcome = COMPLETED."
+  baggage: BaggageAdded
+}
+
+input DateChangeSearchInput {
+  changes: [DateChangeItemInput!]! @constraint(minItems: 1)
+}
+
+input DateChangeItemInput {
+  itineraryId: String!
+  newDepartureDate: Date!
+}
+
+type DateChangeOption {
+  changeOfferId: String!
+  expiresAt: DateTime!
+  segments: [FlightSegment!]!
+  priceDifference: PriceDifference!
+}
+
+type PriceDifference {
+  fareDifference: Decimal!
+  taxDifference: Decimal!
+  changeFee: Decimal!
+  totalToPay: Decimal!
+}
+
+input ConfirmDateChangeInput {
+  changeOfferId: String!
+  "Requerido cuando priceDifference.totalToPay > 0."
+  payment: PaymentReferenceInput
+  assignedSeats: [SeatAssignmentInput!]
+}
+
+type ConfirmDateChangePayload {
+  "COMPLETED = cambio confirmado (200); ACCEPTED = CHANGE_PENDING (202)."
+  outcome: OperationOutcome!
+  booking: Booking!
+}
+
+type CancellationQuote {
+  quoteId: String!
+  isRefundable: Boolean!
+  refundAmount: Decimal!
+  penaltyAmount: Decimal!
+  currency: CurrencyCode!
+  expiresAt: DateTime!
+}
+
+input CancelBookingInput {
+  quoteId: String!
+  reason: String
+}
+
+type CancelBookingPayload {
+  "COMPLETED = cancelada (200); ACCEPTED = CANCELLATION_PENDING (202)."
+  outcome: OperationOutcome!
+  bookingId: UUID!
+  status: BookingStatus!
+  "Reembolso (contrato v2). En la web se ejecuta en la Payment API: SETTLED."
+  refund: Refund
+  ticketsVoided: [String!]
+  "Asientos devueltos a AVAILABLE."
+  seatsReleased: Int
+}
+
+type Refund {
+  refundId: String!
+  amount: Decimal!
+  penaltyAmount: Decimal!
+  currency: CurrencyCode!
+  percentage: Float
+  status: RefundStatus!
+}
+
+type CheckInResult {
+  bookingId: UUID!
+  status: CheckInStatus!
+  checkedInPassengers: [PassengerCheckIn!]!
+}
+
+type PassengerCheckIn {
+  passengerId: String!
+  status: PassengerCheckInStatus!
+  segments: [SegmentCheckIn!]!
+}
+
+type SegmentCheckIn {
+  segmentId: String!
+  seat: String
+  status: PassengerCheckInStatus!
+}
+
+type BoardingPass {
+  passengerId: String!
+  segmentId: String!
+  seat: String!
+  boardingGroup: String
+  boardingPosition: String
+  barcode: String!
+  barcodeType: BarcodeType!
+  "Puerta vigente (contrato v2)."
+  gate: String
+}
+
+type FlightStatus {
+  flightNumber: String!
+  date: Date!
+  marketingCarrier: String!
+  operatingCarrier: String!
+  departure: FlightStatusEndpoint!
+  arrival: FlightStatusEndpoint!
+  aircraft: String
+  status: FlightOperationalStatus!
+  "Contrato v2."
+  delayMinutes: Int
+  updatedAt: DateTime
+}
+
+type FlightStatusEndpoint {
+  iataCode: IataCode!
+  terminal: String
+  scheduledAt: DateTime!
+  estimatedAt: DateTime
+  actualAt: DateTime
+  "Contrato v2."
+  gate: String
+}
+
+"Evento de una reserva del usuario (forma del WebhookPayload; los datos del CloudEvent del contrato v2)."
+type WebhookEvent {
+  eventId: String!
+  eventType: WebhookEventType!
+  occurredAt: DateTime!
+  apiVersion: String!
+  data: WebhookEventData!
+  "X-Correlation-Id del proceso que originó el evento (contrato v2)."
+  correlationId: String
+}
+
+type WebhookEventData {
+  bookingId: UUID
+  pnr: String
+  status: BookingStatus
+  refundAmount: Decimal
+}
+
+input RegisterInput {
+  fullName: String! @constraint(pattern: "^.{1,80}$")
+  email: String!
+  password: String! @constraint(pattern: "^.{8,128}$")
+}
+
+input LoginInput {
+  email: String!
+  password: String!
+}
+
+type AuthPayload {
+  "Token de usuario (RS256). La web lo guarda solo en memoria."
+  accessToken: String!
+  expiresIn: Int!
+  user: CurrentUser!
+}
+
+type CurrentUser {
+  sub: UUID!
+  fullName: String!
+  email: String!
+  role: RoleName!
+  scopes: [Scope!]!
+}
+
+input CustomerProfileInput {
+  firstName: String!
+  lastName: String!
+  documentType: DocumentType!
+  documentNumber: String!
+  nationality: String! @constraint(pattern: "^[A-Z]{2}$")
+  documentExpiryDate: Date
+  birthDate: Date!
+  gender: Gender!
+  contact: ContactInput!
+  defaultAssistance: AssistanceInput
+}
+
+type CustomerProfile {
+  firstName: String!
+  lastName: String!
+  documentType: DocumentType!
+  documentNumber: String!
+  nationality: String!
+  documentExpiryDate: Date
+  birthDate: Date!
+  gender: Gender!
+  contact: Contact!
+  defaultAssistance: DefaultAssistance
+  updatedAt: DateTime!
+}
+
+type DefaultAssistance {
+  type: AssistanceType!
+  needsCompanion: Boolean!
+  notes: String
+}
+
+"Aeropuerto del catálogo (M-1). Su dueño es MS.G.Schedule."
+type Airport {
+  code: IataCode!
+  city: String!
+  name: String!
+  "ISO 3166-1 alfa-2 (EC, CO, US…)."
+  country: String!
+  province: String
+  lat: Float!
+  lon: Float!
+  "Desfase fijo respecto de UTC, en minutos (−300 = UTC−5)."
+  utcOffsetMinutes: Int!
+  "false: no se ofrece para rutas nuevas; las que ya lo usan siguen."
+  active: Boolean!
+  updatedAt: DateTime
+}

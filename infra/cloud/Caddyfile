@@ -42,8 +42,9 @@
 		header Retry-After 10
 		header Cache-Control no-store
 
-		# La web usa GraphQL: el error va como un error GraphQL (la web muestra su título).
-		@graphql path /api/graphql
+		# La web usa GraphQL: el error va como un error GraphQL (la web muestra su título). BFF-4: también las rutas de sus dos BFF.
+		# El BFF Móvil (/api/bff/movil/*) es REST: le toca el ProblemDetails de abajo, como a Booking.
+		@graphql path /api/graphql /api/bff/web/graphql /api/bff/admin/graphql
 		handle @graphql {
 			header Content-Type application/json
 			respond `{"errors":[{"message":"El servicio no está disponible en este momento: reintenta en unos segundos.","extensions":{"code":"PROVIDER_UNAVAILABLE","status":503,"type":"about:blank","title":"El servicio no está disponible en este momento: reintenta en unos segundos.","retryAfter":10}}]}` 503

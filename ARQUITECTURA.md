@@ -26,10 +26,14 @@ Estado al **03/11/2026** (fase V2.21). Los diagramas están en **Mermaid** (GitH
 flowchart TB
   subgraph Clientes
     W["Web PWA (React)\nsolo GraphQL"]
+    APP["App móvil (Reto 3)\nREST"]
     B["Booking Prototipo\nREST v2 + token de partner"]
   end
   subgraph Entrada["1. Entrada"]
-    GW["Gateway\nREST /api/v2/vuelos · GraphQL /api/graphql"]
+    GW["Gateway: autentica, limita y ENRUTA\nREST /api/v2/vuelos (BFF Booking)"]
+  end
+  subgraph BFF["BFF (D58–D62): un backend por cliente"]
+    BW["bff-web\nGraphQL · CLIENTE"] & BA["bff-admin\nGraphQL · ADMIN"] & BM["bff-movil\nREST · CLIENTE"]
   end
   subgraph Respuesta["2. Microservicios de respuesta"]
     MV[MS.Vuelos] & MR[MS.Reservas] & MP[MS.Postventa] & MC[MS.Clientes] & MA[MS.Admin]
@@ -45,9 +49,12 @@ flowchart TB
   PAY["Payment API simulada\n(tarjeta, canal web)"]
 
   W --> GW
+  APP --> GW
   B --> GW
   W -- "tarjeta (pk_test)" --> PAY
-  GW --> MV & MR & MP & MC & MA
+  GW --> BW & BA & BM
+  GW -- "REST v2 (Booking)" --> MV & MR & MP & MC
+  BW & BA & BM --> MV & MR & MP & MC & MA
   MV & MR & MP & MC & MA --> ESB
   ESB --> ID & OF & PS & BK & SC & FS & CI & CU & WH
   ESB -- "captura (sk_test)" --> PAY
@@ -62,7 +69,8 @@ flowchart TB
 
 **Reglas que verifica `tests/arquitectura-v2/arquitectura.spec.ts`:**
 - Un MS.G **nunca** llama a otro MS.G: solo el ESB los coordina.
-- Los MS de respuesta solo llaman al ESB; el gateway solo a los MS de respuesta.
+- Los MS de respuesta solo llaman al ESB; el gateway solo a los MS de respuesta y a los BFF, y no resuelve GraphQL; cada BFF solo
+  llama a los MS de respuesta; el BFF Móvil no carga GraphQL.
 - Solo **Offers** (stock), **Webhooks** (eventos salientes) y el **ESB** (eventos entrantes) hablan con Booking. Ninguna
   operación de un cliente espera a Booking: si no responde, se reintenta después.
 
@@ -76,7 +84,10 @@ Puertos locales (`infra/docker-compose.yml`, todos en `127.0.0.1`); dentro de la
 
 | Componente | Protocolo | Puerto local | Qué hace |
 |------------|-----------|--------------|----------|
-| **Gateway** (`services/gateway`) | REST + GraphQL | 8088 | Las **30 operaciones del contrato v2** en `/api/v2/vuelos/*` (la única puerta de Booking), `POST /api/v2/oauth2/token`, Swagger en `/api/docs`, y **GraphQL** en `/api/graphql` (la única puerta de la web, con suscripciones). Verifica el token con la JWKS de Identity y crea el `X-Correlation-Id` si no llega |
+| **Gateway** (`services/gateway`) | REST · enruta GraphQL | 8088 | Las **30 operaciones del contrato v2** en `/api/v2/vuelos/*` (la única puerta de Booking: el **BFF Booking**), `POST /api/v2/oauth2/token` y Swagger en `/api/docs`. **Enruta** (no resuelve) el GraphQL de la web, HTTP y WebSocket: `/api/bff/web/graphql`, `/api/bff/admin/graphql` y `/api/graphql` (se mantiene, D61), y el REST móvil `/api/bff/movil/*`. Verifica el token con la JWKS de Identity y crea el `X-Correlation-Id` si no llega |
+| **bff-web** (`services/bff/web`) | GraphQL | 5010 | BFF del cliente en el navegador (`contract/bff-web.graphql`): solo rol CLIENTE |
+| **bff-admin** (`services/bff/admin`) | GraphQL | 5011 | BFF del panel (`contract/bff-admin.graphql`): solo rol ADMIN; observabilidad en vivo por WebSocket |
+| **bff-movil** (`services/bff/movil`) | REST | 5012 | BFF de la app móvil (`contract/bff-movil.openapi.yaml`): solo CLIENTE; vistas recortadas y agregadas, sin GraphQL |
 
 ### 2.2 Microservicios de respuesta (`services/respuesta`)
 
@@ -138,7 +149,8 @@ segundo plano (mensaje diferido en RabbitMQ).
 | **REST + OpenAPI 3** | Contrato v2 de Booking (gateway), MS.G internos, MS de respuesta, ESB, Payment API | `contract/vuelos-openapi-v2.yaml` (del grupo, sin cambios) y `contract/*.openapi.yaml` |
 | **gRPC + Protocol Buffers** | ESB → MS.G.Offers | `contract/ms-g-offers.proto` (`ecoairlines.offers.v1`) |
 | **SOA: SOAP + WSDL + XSD** | ESB → MS.G.PostSale, con `CorrelationId` en `<soap:Header>` | `contract/ms-g-post-sale.wsdl` + `.xsd` |
-| **GraphQL** (con suscripciones) | Web → Gateway | `contract/gateway.graphql` |
+| **GraphQL** (con suscripciones) | Web → Gateway → bff-web / bff-admin | `contract/bff-web.graphql`, `contract/bff-admin.graphql` (generados de `gateway.graphql`) |
+| **REST compacto** | App móvil → Gateway → bff-movil | `contract/bff-movil.openapi.yaml` |
 | **Mensajería AMQP + CloudEvents 1.0** | Bus interno, webhooks a Booking, eventos de Booking | `contract/events.asyncapi.yaml` |
 | **OAuth2 `client_credentials` + JWT RS256 / JWKS** | Booking y servicios internos | `contract/ms-g-identity.openapi.yaml` |
 | **PWA** (manifest + service worker) | Web instalable con pases sin conexión | `ecoairlines-web/vite.config.ts` |
@@ -190,7 +202,7 @@ sequenceDiagram
   autonumber
   participant W as Web
   participant P as Payment API
-  participant G as Gateway (GraphQL)
+  participant G as Gateway → bff-web (GraphQL)
   participant E as ESB
   W->>P: POST /payment-methods (tarjeta, pk_test) → token
   W->>P: POST /payments (autorizar) → paymentReference
@@ -225,7 +237,7 @@ la web) → `flight.status_changed` a los suscriptores.
 
 ```mermaid
 flowchart LR
-  S["Los 18 servicios\n(OpenTelemetry SDK)"] -- OTLP --> C[OTel Collector]
+  S["Los 21 servicios\n(OpenTelemetry SDK)"] -- OTLP --> C[OTel Collector]
   C --> PR[Prometheus] --> AM[Alertmanager]
   C --> T[Tempo]
   C --> L[Loki]
@@ -265,13 +277,14 @@ flowchart LR
   BK[Booking en Azure] -- "HTTPS (REST v2, eventos)" --> CAD
   subgraph VM["VM Azure B2pls_v2 (ARM, 4 GiB) · Docker Compose"]
     CAD["Caddy\nLet's Encrypt"] --> GWV[gateway] & ESBV["ESB (/integraciones)"] & PAYV[payment-api] & GRF[grafana]
-    GWV --> REST["MS de respuesta → ESB → MS.G"]
+    GWV --> BFFV["bff-web · bff-admin · bff-movil"] --> REST["MS de respuesta → ESB → MS.G"]
+    GWV -- "REST v2 (Booking)" --> REST
     REST --- DB[(PostgreSQL)] & Q[(RabbitMQ)]
   end
   REST -- "stock REST (NODE_VUE_EQ5)" --> BK
 ```
 
-- **Local:** `npm run infra:up` levanta los 27 contenedores con el mismo `infra/docker-compose.yml`.
+- **Local:** `npm run infra:up` levanta los 30 contenedores con el mismo `infra/docker-compose.yml`.
 - **Nube:** el mismo Compose más `infra/cloud/docker-compose.cloud.yml` (Caddy, producción, reinicio automático) en **una VM**
   de Azure (D48: Container Apps costaba más que el crédito). La web va aparte en una Static Web App gratuita.
 - Solo Caddy (80/443) es público; el ESB, los MS, PostgreSQL y RabbitMQ no salen de la VM. SSH solo por 2222 desde una IP.

@@ -22,7 +22,7 @@ Los requisitos salen de tres fuentes: el **ingeniero** (tecnologías), el **cont
 | I-4 | Todo en **TypeScript** | ✅ | `npm run typecheck` (TypeScript estricto) sobre todos los paquetes |
 | I-5 | Arquitectura por capas: respuesta → ESB → gestión | ✅ | `tests/arquitectura-v2/arquitectura.spec.ts`: un MS.G nunca llama a otro; solo el ESB los coordina |
 | I-6 | Base de datos por servicio | ✅ | Una base y un usuario de PostgreSQL por MS.G (`infra/postgres/`) |
-| I-7 | Todo en la **nube** | ✅ | Azure: VM con los 26 contenedores + Static Web App con la web (`DESPLIEGUE_AZURE.md`) |
+| I-7 | Todo en la **nube** | ✅ | Azure: VM con los 29 contenedores + Static Web App con la web (`DESPLIEGUE_AZURE.md`) |
 
 ## 2. Contrato de Vuelos v2 (integración con Booking)
 
@@ -43,7 +43,8 @@ Los requisitos salen de tres fuentes: el **ingeniero** (tecnologías), el **cont
 
 | Tecnología / patrón | Estado | Dónde |
 |---------------------|:------:|-------|
-| GraphQL (con suscripciones) | ✅ | Gateway `/api/graphql`; la web solo usa GraphQL (`tests/arquitectura-v2/web-graphql.spec.ts`) |
+| GraphQL (con suscripciones) | ✅ | BFF Web y BFF Admin (`/api/bff/web/graphql`, `/api/bff/admin/graphql`, por el gateway); la web solo usa GraphQL, cada parte contra SU BFF (`tests/arquitectura-v2/web-graphql.spec.ts`) |
+| BFF por tipo de cliente | ✅ | 4 BFF (D58–D62): Booking (fachada REST), Web, Admin y Móvil (REST compacto); reglas de arquitectura 9–11 (`PLAN/PLAN_RETO3_BFF.md`) |
 | AMQP (RabbitMQ) + AsyncAPI + CloudEvents | ✅ | `EVENTOS.md`, `contract/events.asyncapi.yaml` |
 | ESB: enrutamiento, orquestación (11 sagas), composición, entrada de eventos | ✅ | `services/esb`, `services/esb/test/sagas.spec.ts` |
 | Saga distribuida entre organizaciones (compensación de combos) | ✅ | `package.cancelled` → Cancelar con `SAGA_COMPENSATION` |

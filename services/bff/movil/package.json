@@ -1,0 +1,24 @@
+{
+  "name": "@ecoairlines/bff-movil",
+  "version": "1.0.0",
+  "description": "BFF Móvil (PLAN/PLAN_RETO3_BFF.md, BFF-2; D59 y D62): el backend REST compacto y agregado para la app React Native del Reto 3, en /api/bff/movil/* según contract/bff-movil.openapi.yaml. Solo acepta el rol CUSTOMER, solo habla con los MS de respuesta y no carga GraphQL.",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "start": "node --enable-source-maps dist/main.js"
+  },
+  "dependencies": {
+    "@ecoairlines/shared": "1.0.0",
+    "@nestjs/common": "12.3.2",
+    "@nestjs/core": "12.3.2",
+    "@nestjs/platform-express": "12.3.2",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.1"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^24.0.0"
+  }
+}

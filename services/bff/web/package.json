@@ -1,0 +1,25 @@
+{
+  "name": "@ecoairlines/bff-web",
+  "version": "1.0.0",
+  "description": "BFF Web (PLAN/PLAN_RETO3_BFF.md, D58-D59): el backend GraphQL a la medida del CLIENTE en el navegador, en /api/bff/web/graphql según contract/bff-web.graphql. Solo acepta el rol CUSTOMER y solo habla con los MS de respuesta.",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "start": "node --enable-source-maps dist/main.js"
+  },
+  "dependencies": {
+    "@ecoairlines/graphql-bff": "1.0.0",
+    "@ecoairlines/shared": "1.0.0",
+    "@nestjs/common": "12.3.2",
+    "@nestjs/core": "12.3.2",
+    "@nestjs/platform-express": "12.3.2",
+    "graphql": "16.14.2",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0"
+  }
+}

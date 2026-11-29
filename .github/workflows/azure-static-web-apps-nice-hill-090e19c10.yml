@@ -18,7 +18,7 @@ on:
 
 # La clave pública de la pasarela es la PAYMENT_PUBLISHABLE_KEY de infra/cloud/.env, en una variable del repositorio (no es secreta).
 env:
-  VITE_GRAPHQL_URL: https://ecoairlines-reto2.northcentralus.cloudapp.azure.com/api/graphql
+  VITE_GATEWAY_URL: https://ecoairlines-reto2.northcentralus.cloudapp.azure.com
   VITE_PAYMENT_API_URL: https://ecoairlines-reto2.northcentralus.cloudapp.azure.com/payment-api
   VITE_PAYMENT_PUBLIC_KEY: ${{ vars.PAYMENT_PUBLISHABLE_KEY }}
 

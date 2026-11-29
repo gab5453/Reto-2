@@ -719,8 +719,130 @@ services:
       start_period: 60s
       start_interval: 5s
 
-  # Gateway (V2.13): la única puerta pública. REST del contrato v2 (/api/v2/vuelos/*, Booking), GraphQL (/api/graphql, la
-  # web) y Swagger (/api/docs). Solo habla con los 5 MS de respuesta.
+  # BFF Web (BFF-1, D58–D59): el GraphQL del CLIENTE (contract/bff-web.graphql) en /api/bff/web/graphql. Solo el rol CUSTOMER;
+  # solo habla con los MS de respuesta. No es público: lo alcanza el gateway por la red interna.
+  bff-web:
+    build:
+      context: ..
+      dockerfile: infra/docker/node-service.Dockerfile
+      args:
+        SERVICE_DIR: services/bff/web
+        EXTRA_WORKSPACES: packages/graphql-bff
+    environment:
+      PORT: "8080"
+      # Detrás del gateway: la IP del cliente llega en X-Forwarded-For (un salto de confianza).
+      TRUST_PROXY: "1"
+      MS_VUELOS_URL: http://ms-vuelos:8080
+      MS_RESERVAS_URL: http://ms-reservas:8080
+      MS_POSTVENTA_URL: http://ms-postventa:8080
+      MS_CLIENTES_URL: http://ms-clientes:8080
+      IDENTITY_JWKS_URL: http://ms-g-identity:8080/.well-known/jwks.json
+      # En local la introspección ayuda a probar; en la nube queda apagada (NODE_ENV=production).
+      GRAPHQL_INTROSPECTION: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      UV_THREADPOOL_SIZE: 16
+      OTEL_BSP_SCHEDULE_DELAY: "1000"
+    ports:
+      - "127.0.0.1:5010:8080"
+    depends_on:
+      ms-vuelos:
+        condition: service_healthy
+      ms-reservas:
+        condition: service_healthy
+      ms-postventa:
+        condition: service_healthy
+      ms-clientes:
+        condition: service_healthy
+    healthcheck:
+      # Liviano: wget de Alpine (antes un proceso Node nuevo cada 10 s en cada servicio). Al arrancar, cada 5 s durante 60 s.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "-T", "4", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 5s
+
+  # BFF Admin (BFF-1, D58–D59): el GraphQL del ADMINISTRADOR (contract/bff-admin.graphql: panel, operaciones, reportes y
+  # observabilidad) en /api/bff/admin/graphql. Solo el rol ADMIN; solo habla con los MS de respuesta.
+  bff-admin:
+    build:
+      context: ..
+      dockerfile: infra/docker/node-service.Dockerfile
+      args:
+        SERVICE_DIR: services/bff/admin
+        EXTRA_WORKSPACES: packages/graphql-bff
+    environment:
+      PORT: "8080"
+      TRUST_PROXY: "1"
+      MS_VUELOS_URL: http://ms-vuelos:8080
+      MS_CLIENTES_URL: http://ms-clientes:8080
+      MS_ADMIN_URL: http://ms-admin:8080
+      IDENTITY_JWKS_URL: http://ms-g-identity:8080/.well-known/jwks.json
+      GRAPHQL_INTROSPECTION: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      UV_THREADPOOL_SIZE: 16
+      OTEL_BSP_SCHEDULE_DELAY: "1000"
+    ports:
+      - "127.0.0.1:5011:8080"
+    depends_on:
+      ms-vuelos:
+        condition: service_healthy
+      ms-clientes:
+        condition: service_healthy
+      ms-admin:
+        condition: service_healthy
+    healthcheck:
+      # Liviano: wget de Alpine (antes un proceso Node nuevo cada 10 s en cada servicio). Al arrancar, cada 5 s durante 60 s.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "-T", "4", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 5s
+
+  # BFF Móvil (BFF-2, D62): el REST compacto de la app React Native (contract/bff-movil.openapi.yaml) en /api/bff/movil/*. Solo
+  # el rol CUSTOMER; solo habla con los MS de respuesta; no carga GraphQL (imagen sin la librería graphql-bff).
+  bff-movil:
+    build:
+      context: ..
+      dockerfile: infra/docker/node-service.Dockerfile
+      args:
+        SERVICE_DIR: services/bff/movil
+    environment:
+      PORT: "8080"
+      # Detrás del gateway: la IP del cliente llega en X-Forwarded-For (un salto de confianza).
+      TRUST_PROXY: "1"
+      MS_VUELOS_URL: http://ms-vuelos:8080
+      MS_RESERVAS_URL: http://ms-reservas:8080
+      MS_POSTVENTA_URL: http://ms-postventa:8080
+      MS_CLIENTES_URL: http://ms-clientes:8080
+      IDENTITY_JWKS_URL: http://ms-g-identity:8080/.well-known/jwks.json
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      UV_THREADPOOL_SIZE: 16
+      OTEL_BSP_SCHEDULE_DELAY: "1000"
+    ports:
+      - "127.0.0.1:5012:8080"
+    depends_on:
+      ms-vuelos:
+        condition: service_healthy
+      ms-reservas:
+        condition: service_healthy
+      ms-postventa:
+        condition: service_healthy
+      ms-clientes:
+        condition: service_healthy
+    healthcheck:
+      # Liviano: wget de Alpine (antes un proceso Node nuevo cada 10 s en cada servicio). Al arrancar, cada 5 s durante 60 s.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "-T", "4", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 5s
+
+  # Gateway (V2.13; BFF-1): la única puerta pública. REST del contrato v2 (/api/v2/vuelos/*, Booking) hacia los 5 MS de
+  # respuesta; el GraphQL de la web lo ENRUTA a los BFF (/api/bff/web/graphql, /api/bff/admin/graphql y /api/graphql repartido,
+  # HTTP y WebSocket) y el REST de la app móvil a bff-movil (/api/bff/movil/*); Swagger (/api/docs). No resuelve GraphQL ni habla con el ESB o un MS.G.
   gateway:
     build:
       context: ..
@@ -734,10 +856,11 @@ services:
       MS_POSTVENTA_URL: http://ms-postventa:8080
       MS_CLIENTES_URL: http://ms-clientes:8080
       MS_ADMIN_URL: http://ms-admin:8080
+      BFF_WEB_URL: http://bff-web:8080
+      BFF_ADMIN_URL: http://bff-admin:8080
+      BFF_MOVIL_URL: http://bff-movil:8080
       IDENTITY_JWKS_URL: http://ms-g-identity:8080/.well-known/jwks.json
       CORS_ORIGINS: http://localhost:5173
-      # En local la introspección ayuda a probar; en la nube queda apagada (NODE_ENV=production).
-      GRAPHQL_INTROSPECTION: "true"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       UV_THREADPOOL_SIZE: 16
       OTEL_BSP_SCHEDULE_DELAY: "1000"
@@ -754,6 +877,12 @@ services:
       ms-clientes:
         condition: service_healthy
       ms-admin:
+        condition: service_healthy
+      bff-web:
+        condition: service_healthy
+      bff-admin:
+        condition: service_healthy
+      bff-movil:
         condition: service_healthy
     healthcheck:
       # Liviano: wget de Alpine (antes un proceso Node nuevo cada 10 s en cada servicio). Al arrancar, cada 5 s durante 60 s.

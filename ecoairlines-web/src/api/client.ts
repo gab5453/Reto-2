@@ -1,4 +1,4 @@
-import { GRAPHQL_URL } from '../config';
+import { BFF_URLS } from '../config';
 import type { ProblemDetails } from './types';
 
 /** Error de la API con el ProblemDetails del contrato (o un error de red, status 0). */
@@ -20,7 +20,12 @@ export class ApiError extends Error {
   }
 }
 
+/** A qué BFF va cada llamada (D58): el del cliente (por defecto) o el del panel de administración. */
+export type Bff = keyof typeof BFF_URLS;
+
 export interface GraphqlOptions {
+  /** `admin` solo desde `api/admin.ts` y las suscripciones del panel; el resto de la web usa el BFF del cliente. */
+  bff?: Bff;
   token?: string | null;
   /** `X-Device-Fingerprint`: obligatoria en `searchFlights` (límite de búsquedas por navegador). */
   fingerprint?: string;
@@ -32,7 +37,7 @@ interface GraphqlError {
 }
 
 /**
- * Cliente GraphQL de la web (D51): un `fetch` a `/api/graphql` del gateway, sin caché ni dependencias. El token viaja solo en
+ * Cliente GraphQL de la web (D51; BFF-3): un `fetch` al BFF de esa parte de la web, por el gateway, sin caché ni dependencias. El token viaja solo en
  * `Authorization` (nunca en la URL) y las respuestas se tratan como datos: el renderizado de React las escapa.
  *
  * Cada error de GraphQL trae el ProblemDetails v2 en `extensions` (contrato `gateway.graphql`, ERRORES): se convierte al mismo
@@ -45,7 +50,7 @@ export async function graphql<T>(query: string, variables: Record<string, unknow
 
   let response: Response;
   try {
-    response = await fetch(GRAPHQL_URL, { method: 'POST', headers, body: JSON.stringify({ query, variables }), credentials: 'omit' });
+    response = await fetch(BFF_URLS[options.bff ?? 'web'], { method: 'POST', headers, body: JSON.stringify({ query, variables }), credentials: 'omit' });
   } catch {
     throw new ApiError(0, 'No se pudo conectar con el servidor. Verifica tu conexión e inténtalo de nuevo.');
   }
@@ -75,7 +80,7 @@ export async function graphql<T>(query: string, variables: Record<string, unknow
 // `connection_init` con el token → `connection_ack` → `subscribe` → `next`… Cliente mínimo propio, sin dependencias.
 const ACK_TIMEOUT_MS = 8_000;
 
-/** `https://…/api/graphql` → `wss://…/api/graphql`. */
+/** `https://…/api/bff/admin/graphql` → `wss://…/api/bff/admin/graphql`. */
 export const wsUrl = (httpUrl: string) => httpUrl.replace(/^http/, 'ws');
 
 interface Handlers<T> {
@@ -86,10 +91,10 @@ interface Handlers<T> {
 }
 
 /** Abre una conexión y una suscripción. Devuelve con qué cerrarla. */
-export function openSubscription<T>(token: string, query: string, variables: Record<string, unknown>, handlers: Handlers<T>, opened: () => void): () => void {
+export function openSubscription<T>(token: string, query: string, variables: Record<string, unknown>, handlers: Handlers<T>, opened: () => void, bff: Bff = 'web'): () => void {
   let socket: WebSocket;
   try {
-    socket = new WebSocket(wsUrl(GRAPHQL_URL), 'graphql-transport-ws');
+    socket = new WebSocket(wsUrl(BFF_URLS[bff]), 'graphql-transport-ws');
   } catch {
     queueMicrotask(handlers.close);
     return () => undefined;

@@ -1,6 +1,6 @@
 name: Imágenes v2 (GitHub Container Registry)
 
-# CD-1 (Informacion_General/Pruebas.md §10, opción B): cuando la CI termina EN VERDE en la rama del Reto 2, se compilan las 18
+# CD-1 (Informacion_General/Pruebas.md §10, opción B): cuando la CI termina EN VERDE en la rama del Reto 2, se compilan las 21
 # imágenes para ARM64 (la VM de Azure es ARM) y se suben a ghcr.io/<dueño>/ecoairlines-<servicio>, con la etiqueta del commit
 # (`<sha>-arm64`) y `latest-arm64`. La VM ya no compila: el responsable despliega una versión exacta con
 #   bash scripts/cloud/desplegar-imagenes.sh <host> <sha>
@@ -35,6 +35,11 @@ jobs:
         servicio:
           - { nombre: esb, dir: services/esb }
           - { nombre: gateway, dir: services/gateway }
+          # BFF-1 (D58–D59): los BFF GraphQL usan además la librería packages/graphql-bff.
+          - { nombre: bff-web, dir: services/bff/web, extra: packages/graphql-bff }
+          - { nombre: bff-admin, dir: services/bff/admin, extra: packages/graphql-bff }
+          # BFF-2 (D62): el BFF Móvil es REST y no usa graphql-bff.
+          - { nombre: bff-movil, dir: services/bff/movil }
           - { nombre: payment-api, dir: services/externos/payment-api }
           - { nombre: booking-simulado, dir: services/externos/booking-simulado }
           - { nombre: ms-g-identity, dir: services/gestion/ms-g-identity }
@@ -67,14 +72,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Siempre se compilan las 18 (con la caché, una sin cambios tarda segundos): así cada commit tiene TODAS sus imágenes y se
+      # Siempre se compilan las 21 (con la caché, una sin cambios tarda segundos): así cada commit tiene TODAS sus imágenes y se
       # despliega una versión exacta y completa (y se puede volver a la anterior).
       - name: Compilar ${{ matrix.servicio.nombre }} (arm64)
         uses: docker/build-push-action@v6
         with:
           context: .
           file: infra/docker/node-service.Dockerfile
-          build-args: SERVICE_DIR=${{ matrix.servicio.dir }}
+          build-args: |
+            SERVICE_DIR=${{ matrix.servicio.dir }}
+            EXTRA_WORKSPACES=${{ matrix.servicio.extra }}
           platforms: linux/arm64
           push: true
           tags: |

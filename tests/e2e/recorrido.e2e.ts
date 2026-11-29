@@ -23,7 +23,7 @@ test('E-7: con el correlation ID de una compra, el administrador ve su recorrido
   await tarjeta.getByLabel('X-Correlation-Id').fill(correlationId);
   let texto = '';
   await expect(async () => {
-    const respuesta = page.waitForResponse((r) => r.url().includes('/api/graphql') && (r.request().postData() ?? '').includes(correlationId));
+    const respuesta = page.waitForResponse((r) => r.url().includes('/api/bff/admin/graphql') && (r.request().postData() ?? '').includes(correlationId));
     await tarjeta.getByRole('button', { name: 'Buscar' }).click();
     await respuesta;
     await expect(tarjeta.getByText(/\d+ pasos en \d+ servicios/)).toBeVisible({ timeout: 10_000 });

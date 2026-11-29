@@ -1,8 +1,8 @@
 # EcoAirlines v2 — Microservicios (Reto 2)
 
 Aerolínea ficticia con identidad ecológica, integrada con **Booking Prototipo** mediante el **contrato de Vuelos v2** del grupo.
-Proyecto académico de *Integración de Sistemas*: 18 servicios en TypeScript que integran **REST, gRPC, SOAP, GraphQL y mensajería
-con CloudEvents**, con sagas, observabilidad de punta a punta y una web progresiva (PWA), desplegados en Azure.
+Proyecto académico de *Integración de Sistemas*: 21 servicios en TypeScript que integran **REST, gRPC, SOAP, GraphQL y mensajería
+con CloudEvents**, con un BFF por tipo de cliente (Booking, web, panel y app móvil), sagas, observabilidad de punta a punta y una web progresiva (PWA), desplegados en Azure.
 
 > EcoAirlines es ficticia: vuelos, precios y cifras ambientales son ilustrativos. La versión 1 (monolito en 4 capas, Reto 1) se
 > retiró en V2.21: su documentación está en [`historico/reto1/`](historico/reto1) y su código en el commit `7cdd384`.
@@ -31,11 +31,11 @@ Tarjeta de prueba: `4242 4242 4242 4242` (botón «Usar tarjeta de prueba» en e
 ## Arquitectura en una imagen
 
 ```
-Web (GraphQL) ─┐                     ┌─ MS.Vuelos ─┐                ┌─ Identity · Customers · Webhooks · Schedule
-               ├─▶ Gateway ─────────▶├─ MS.Reservas ├─▶ ESB ─────────▶├─ FlightStatus · Bookings · CheckIn  (REST)
-Booking (REST) ┘   /api/v2/vuelos    ├─ MS.Postventa│   sagas        ├─ Offers  (gRPC)  ──stock──▶ Booking
-                   /api/graphql      ├─ MS.Clientes │   composición  └─ PostSale (SOAP)
-                                     └─ MS.Admin ───┘   eventos ◀── Booking          PostgreSQL · RabbitMQ · OpenTelemetry
+Web (GraphQL) ──┐               ┌─ bff-web (cliente) ─┐  ┌─ MS.Vuelos ─┐              ┌─ Identity · Customers · Webhooks · Schedule
+App móvil (REST)┼─▶ Gateway ───▶├─ bff-admin (panel) ─┼─▶├─ MS.Reservas ├─▶ ESB ──────▶├─ FlightStatus · Bookings · CheckIn  (REST)
+Booking (REST) ─┘   (enruta)    ├─ bff-movil (app) ───┤  ├─ MS.Postventa│   sagas      ├─ Offers  (gRPC)  ──stock──▶ Booking
+                                └─ /api/v2/vuelos ────┘  ├─ MS.Clientes │   composición└─ PostSale (SOAP)
+                                   (BFF Booking)         └─ MS.Admin ───┘   eventos ◀── Booking    PostgreSQL · RabbitMQ · OpenTelemetry
 ```
 
 Detalle y diagramas: [`ARQUITECTURA.md`](ARQUITECTURA.md). Eventos: [`EVENTOS.md`](EVENTOS.md).
@@ -46,7 +46,7 @@ Requisitos: **Node.js 24**, npm y **Docker Desktop** (conviene limitar su memori
 
 ```bash
 npm ci                     # dependencias de todos los servicios (workspaces)
-npm run infra:up           # 27 contenedores: servicios, PostgreSQL, RabbitMQ, observabilidad y Booking simulado
+npm run infra:up           # 30 contenedores: servicios, PostgreSQL, RabbitMQ, observabilidad y Booking simulado
 # Una vez, en una base nueva: publica el horario con la saga del ESB (el mismo script de la nube)
 docker compose -f infra/docker-compose.yml exec -T -e ADMIN_PASSWORD=EcoAdmin2026 esb node --input-type=module < scripts/cloud/publicar-horario.mjs
 
@@ -55,7 +55,7 @@ cd ecoairlines-web && npm ci && npm run dev   # web en http://localhost:5173
 
 | Local | URL |
 |-------|-----|
-| Gateway (REST v2, GraphQL, Swagger) | http://localhost:8088/api/v2/vuelos/health · `/api/graphql` · `/api/docs/` |
+| Gateway (REST v2, BFF, Swagger) | http://localhost:8088/api/v2/vuelos/health · `/api/bff/web/graphql` · `/api/bff/admin/graphql` · `/api/bff/movil/aeropuertos` · `/api/docs/` |
 | Grafana | http://localhost:3001 (usuario `admin`, contraseña de desarrollo en `infra/docker-compose.yml`) |
 | RabbitMQ | http://localhost:15672 |
 | Booking simulado | http://localhost:4090/simulador/stock · `/simulador/webhooks` |
