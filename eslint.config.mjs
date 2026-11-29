@@ -10,7 +10,8 @@ const PRUEBAS = ['**/*.spec.ts', '**/*.e2e.ts', '**/test/**/*.ts', 'tests/**/*.t
 
 export default tseslint.config(
   {
-    ignores: ['**/dist/**', '**/node_modules/**', 'ecoairlines-web/**', 'contract/**', 'historico/**', 'PLAN/**', 'playwright-report/**', 'test-results/**', '**/*.mjs', '**/*.js'],
+    // mobile_react_native/: la app del Reto 3 es un proyecto aparte (Expo, su propio `tsc --noEmit`), como ecoairlines-web.
+    ignores: ['**/dist/**', '**/node_modules/**', 'ecoairlines-web/**', 'mobile_react_native/**', 'contract/**', 'historico/**', 'PLAN/**', 'playwright-report/**', 'test-results/**', '**/*.mjs', '**/*.js'],
   },
   // Los comentarios `oxlint-disable`/`eslint-disable` de reglas que corre oxlint no son «sin uso» para ESLint.
   { linterOptions: { reportUnusedDisableDirectives: 'off' } },
