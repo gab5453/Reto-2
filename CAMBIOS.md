@@ -3662,4 +3662,7 @@ cierre de puertas −15 min). Para el pasajero que no puede mostrar su pase: el 
   semanas); excepción quitada. 0 avisos que bloqueen.
 - **Verificación:** Caddy probado en Docker sin gateway (las 4 rutas, 503 en su formato); suite 1 641 en verde, web 61; imagen de
   `bff-web` con las versiones nuevas arrancada en producción.
-- **Falta:** desplegar las 21 imágenes (lo ejecuta el responsable), medir la memoria de la VM y publicar la web nueva.
+- **Desplegado (29/11):** commit `7940582` con CI en verde (los 6 jobs, incluido el E2E) y 21/21 imágenes; desplegado por el
+  responsable. En la nube responden las rutas de los 3 BFF y `/api/graphql`. Memoria de la VM: 29 contenedores, ≈1 190 MB
+  disponibles (antes ≈1 138); bff-web 74 MB, bff-admin 77 MB, bff-movil 60 MB, gateway 66 MB (antes 82). La web nueva (build
+  con `VITE_GATEWAY_URL`) la publica el responsable con `swa deploy`.

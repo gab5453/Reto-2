@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Fecha | 28/11/2026 |
-| Estado | **Aprobado (28/11)**: BFF-D1 = **contenedores separados**, BFF-D2 = **REST**, BFF-D3 = **se mantiene `/api/graphql`** (§6); registradas como **D58–D61** en `PLAN/PLAN.md`. **BFF-0 ✅ y BFF-1 ✅ hechas (28/11)**, **BFF-2 ✅ y BFF-3 ✅ (29/11)** (§7 a §10; D62 aprobada el 29/11 tras revisar la guía del Reto 3). **BFF-4 🟡 (29/11):** código y documentación listos (§11); falta el despliegue en Azure (lo ejecuta el responsable) y medir la memoria de la VM |
+| Estado | **Aprobado (28/11)**: BFF-D1 = **contenedores separados**, BFF-D2 = **REST**, BFF-D3 = **se mantiene `/api/graphql`** (§6); registradas como **D58–D61** en `PLAN/PLAN.md`. **BFF-0 ✅ y BFF-1 ✅ hechas (28/11)**, **BFF-2 ✅ y BFF-3 ✅ (29/11)** (§7 a §10; D62 aprobada el 29/11 tras revisar la guía del Reto 3). **BFF-4 ✅ (29/11):** desplegado en Azure (`7940582`), memoria medida (§11). Siguiente: el Reto 3 (`mobile_react_native/`, solo `/api/bff/movil`) |
 | Origen | Pedido del responsable: el ingeniero quiere ver **4 BFF**, con consultas divididas y dedicadas para cada área. El administrador consulta observabilidad, monitoreo y el panel; el cliente, solo ofertas, pagos y sus reservas; el cliente móvil, lo mismo que el web pero optimizado (menos datos y menos consultas) para teléfonos de gama baja. Debe quedar hecho **antes** del Reto 3 (RDA3, app React Native), porque su guía (`GUIA_MIGRACION_REACT_NATIVE_SOCIOS_RDA3.md`) prohíbe modificar el backend durante ese reto |
 | Qué cambia | Tres servicios nuevos (`bff-web`, `bff-admin`, `bff-movil`), cada uno con su contenedor, su ruta, su contrato, su seguridad y sus pruebas. El gateway **adelgaza**: los *resolvers* de GraphQL salen de él hacia sus BFF y el gateway queda en autenticar, limitar, correlacionar y **enrutar**. Se agregan 3 contratos (`bff-web.graphql`, `bff-admin.graphql`, `bff-movil.openapi.yaml`). La web pasa a usar el BFF Web y el BFF Admin. Se registra como **D58** en adelante |
 | Qué NO cambia | El contrato del grupo (`vuelos-openapi-v2.yaml`) ni la ruta de Booking (`/api/v2/vuelos/*`). Los 5 MS de respuesta, el ESB, los MS de gestión, las sagas y las bases de datos. Las reglas de seguridad (RS256, JWKS, dueño desde el token, `Idempotency-Key`, `X-Correlation-Id`) |
@@ -316,7 +316,7 @@ nombres del contrato v2 (`passengers[0].documentNumber`); ahora llegan con los q
 
 ---
 
-## 11. Resultado de BFF-4 (29/11, antes del despliegue)
+## 11. Resultado de BFF-4 (29/11)
 
 **Hecho**
 - **Caddy** (`infra/cloud/Caddyfile`): el 503 en formato GraphQL (con CORS y `Retry-After`) también para `/api/bff/web/graphql` y
@@ -334,9 +334,13 @@ nombres del contrato v2 (`passengers[0].documentNumber`); ahora llegan con los q
 - Verificación: suite de la raíz 1 641 en verde, web 61, tipos, ESLint, oxlint y contratos al día; imagen de `bff-web` construida y
   arrancada en producción con las versiones nuevas.
 
-**Falta (en este orden)**
-1. Commit y push a `reto2` → la CI en verde → `imagenes-v2.yml` publica las **21** imágenes ARM64.
-2. El responsable despliega: `bash scripts/cloud/desplegar-imagenes.sh <host> <sha>` (corre la prueba de humo, que ya prueba las
-   rutas de los 3 BFF).
-3. Medir la memoria de la VM con los 3 BFF (`az vm run-command`, solo lectura).
-4. Publicar la web nueva (Static Web App) con `VITE_GATEWAY_URL`; hasta entonces la web publicada sigue en `/api/graphql` (D61).
+**Despliegue (29/11)**
+1. Commit `7940582` subido a `reto2`: **CI en verde** (calidad con la auditoría, unitarias e integración, PostgreSQL y RabbitMQ
+   reales, Pact, E2E del sistema completo y web) y **21/21 imágenes** ARM64 en GHCR (las 3 de los BFF, públicas como las demás).
+2. Desplegado por el responsable con `desplegar-imagenes.sh` (la VM corre `bff-movil:7940582…-arm64`). En la nube responden `200`
+   `/api/bff/web/graphql`, `/api/bff/admin/graphql`, `/api/graphql` (D61) y `/api/bff/movil/aeropuertos`.
+3. **Memoria de la VM** (`az vm run-command`, solo lectura, 4 min después del despliegue): 29 contenedores (22 con healthcheck,
+   todos *healthy*); **≈1 190 MB disponibles** (antes de los BFF: ≈1 138 MB). bff-web 74 MB, bff-admin 77 MB, **bff-movil 60 MB**,
+   gateway **66 MB** (antes 82: ya no carga Apollo). Los 3 BFF suman **≈210 MB**, dentro de lo estimado en BFF-0 (180–240 MB), y
+   la memoria disponible no bajó porque el gateway adelgazó. Costo: US$0, la misma VM.
+4. Web: build con `VITE_GATEWAY_URL` listo (29/11); la publica el responsable con `swa deploy`.

@@ -858,7 +858,7 @@ Los contratos se escriben **antes** que el código. **No se borra ni modifica** 
 2. Retirar el monolito y `dev-auth`.
 - **Verificación:** auditoría final de Gemini.
 
-### BFF — Los 4 BFF antes del Reto 3 (`PLAN/PLAN_RETO3_BFF.md`, D58–D62) — 🟡 En curso (29/11)
+### BFF — Los 4 BFF antes del Reto 3 (`PLAN/PLAN_RETO3_BFF.md`, D58–D62) — ✅ Completa y desplegada (29/11)
 - **BFF-0 ✅ (28/11):** memoria de la VM medida; contratos `bff-web.graphql` y `bff-admin.graphql` (generados) y
   `bff-movil.openapi.yaml`, con sus pruebas (`bff-graphql.spec.ts`, `bff-movil-contrato.spec.ts`).
 - **BFF-1 ✅ (28/11):** contenedores `bff-web` y `bff-admin` con el motor común `packages/graphql-bff`; el gateway ya no
@@ -868,8 +868,9 @@ Los contratos se escriben **antes** que el código. **No se borra ni modifica** 
   web vs. móvil con los mismos datos (`bff-movil-tamano.spec.ts`).
 - **BFF-3 ✅ (29/11):** la web usa el BFF Web (cliente) y el BFF Admin (panel y suscripciones); `/api/graphql` se mantiene (D61).
   Conformidad 54/54 y E2E 10/10 con el sistema completo en Docker local.
-- **BFF-4 🟡 (29/11):** Caddy (503 de las rutas de los BFF), diagramas v8, documentación y la auditoría de la CI (GHSA-c4qx,
-  `@nestjs/graphql` 14.2.0). Falta: desplegar (lo ejecuta el responsable), medir la memoria de la VM y publicar la web.
+- **BFF-4 ✅ (29/11):** Caddy (503 de las rutas de los BFF), diagramas v8, documentación y la auditoría de la CI (GHSA-c4qx,
+  `@nestjs/graphql` 14.2.0). Commit `7940582` (CI y 21 imágenes en verde), desplegado en Azure; los 3 BFF suman ≈210 MB y
+  quedan ≈1,19 GB disponibles (el gateway bajó de 82 a 66 MB). La web nueva la publica el responsable.
 
 ---
 
