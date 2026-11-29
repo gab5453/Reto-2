@@ -1,0 +1,106 @@
+# PLAN — Reto 3 (RDA3): app móvil React Native para clientes de EcoAirlines
+
+| | |
+|---|---|
+| Fecha | 29/11/2026 |
+| Estado | **Aprobado (29/11)** por el responsable. En curso: APP-0 |
+| Guía | `GUIA_MIGRACION_REACT_NATIVE_SOCIOS_RDA3.md` (Expo + TypeScript; socio de **Vuelos**, §7) |
+| Qué es | Una app **solo para el cliente**: lo esencial de la parte de clientes de la web, resumido para gastar pocos recursos en teléfonos de gama baja. Consume **solo** el BFF Móvil (`/api/bff/movil`, `contract/bff-movil.openapi.yaml`) y la Payment API para la tarjeta |
+| Qué NO cambia | **Nada fuera de `mobile_react_native/`** (regla de oro de la guía, §1): ni el backend, ni los contratos, ni Compose, ni la CI. Los 4 BFF ya están desplegados (`PLAN/PLAN_RETO3_BFF.md`) |
+| Costo | US$0 de Azure aparte de la VM encendida mientras se prueba (≈US$0,034/h). Expo Go y la cuenta de Expo son gratis; EAS da compilaciones gratuitas al mes |
+
+---
+
+## 1. Decisiones (29/11)
+
+| # | Decisión | Elegido | Motivo |
+|---|---|---|---|
+| APP-D1 | ¿Dónde vive la sesión? | **`expo-secure-store`** (aprobada por el responsable) | Token cifrado en el teléfono hasta que vence (1 h) o el usuario sale, como `sessionStorage` en la web. Ahí también va la huella del dispositivo (`X-Device-Fingerprint`, un UUID por instalación) |
+| APP-D2 | ¿Contra qué API se prueba? | **La nube** (`https://ecoairlines-reto2.northcentralus.cloudapp.azure.com/api/bff/movil`) | El Docker local publica el gateway solo en `127.0.0.1`: el teléfono no lo alcanza, y cambiarlo sería tocar `infra/`. La guía también pide la URL vigente de Azure (§5.2). La VM debe estar encendida al probar |
+| APP-D3 | ¿Qué se deja fuera respecto a la web? | Elegir asiento, maletas, cambio de fecha, perfil, asistencia médica, PWA sin conexión y todo el panel | Menos pantallas y menos peticiones. El asiento se asigna solo en el check-in. Todo eso sigue en la web |
+| APP-D4 | ¿Qué versión de Expo? | **SDK 58** (`expo@58.0.25`, del 12/11) y las librerías nativas que elija `npx expo install` para ese SDK, todas con ≥2 semanas | Es el SDK actual: Expo Go (Play Store) solo abre el SDK más reciente |
+
+**Ajuste previo (hecho el 29/11, `4988b61`):** el ESLint de la raíz ignora `mobile_react_native/`, para que la app no rompa la CI.
+
+---
+
+## 2. Tabla §2.1 de la guía: las rutas reales (solo lectura del contrato)
+
+URL base: `EXPO_PUBLIC_API_URL` = `https://…/api/bff/movil`.
+
+| Función en la app | Método + ruta real | Body / query / cabeceras | Respuesta |
+|---|---|---|---|
+| Iniciar sesión / registrarse | `POST /sesion`, `POST /registro` | `{ email, password }` / `{ fullName, email, password }` | `{ token, expiraEn, usuario { nombre, email } }` |
+| Aeropuertos (selectores) | `GET /aeropuertos` (público) | — | `[{ codigo, ciudad, pais }]` |
+| Catálogo = buscar vuelos | `POST /vuelos/buscar` | `{ origen, destino, fechaIda, fechaRegreso?, pasajeros }` + `X-Device-Fingerprint` | `{ ofertas: [{ offerId, total, itinerarios: [{ salida, llegada, escalas, duracionMinutos, vuelos, tarifas: [{ cabina, marca, total, cupos }] }] }] }` |
+| Detalle y disponibilidad | (no hay ruta aparte: la oferta de la búsqueda trae sus tarifas con **cupos**) | — | — |
+| Retener la oferta | `POST /holds` + `Idempotency-Key` | `{ offerId, selecciones, pasajeros }` | `{ holdId, expiraEn, total }` |
+| Pago (tarjeta) | Payment API: `POST /payment-methods` y `POST /payments` (clave pública `pk_test`) | tarjeta → token → autorizar el monto | `paymentReference` |
+| Crear reserva | `POST /reservas` + `Idempotency-Key`, **45 s** | `{ holdId, pasajeros: [PassengerItem], paymentReference }` | `201`/`202` `{ bookingId, pnr, estado, total }` |
+| Mis reservas | `GET /mis-reservas?limite&cursor` | token | `{ reservas: [{ …, salida, vuelo { numero, estado, demoraMinutos } }], siguienteCursor }` |
+| Voucher (QR) | `GET /reservas/{id}/voucher` | token | `{ pnr, tramos, pasajeros, pases: [{ asiento, puerta, codigo, tipoCodigo }] }` |
+| Check-in | `POST /reservas/{id}/check-in` + `Idempotency-Key` | — | el voucher con los pases |
+| Cancelar | `GET …/cotizacion-cancelacion` y `POST …/cancelar` + `Idempotency-Key`, **45 s** | `{ quoteId, motivo? }` | `{ estado, reembolso }` |
+
+---
+
+## 3. Pantallas (navegación `native-stack`, sin pestañas, §1.1)
+
+```
+Ingreso (login / registro)
+   └─► Buscar (origen, destino, fechas, pasajeros) ──► Resultados (catálogo) ──► Detalle (tarifa por tramo)
+                                                                                    └─► Confirmación (pasajeros + tarjeta) ──► Voucher (QR)
+   «Mis reservas» en la cabecera ──► Mis reservas ──► Voucher (QR · check-in · cancelar)
+```
+
+| Pantalla | Qué hace | Reglas de la guía que aplica |
+|---|---|---|
+| Ingreso | Login y registro (solo clientes; un ADMIN recibe el mensaje del BFF) | §5.2: token en `Authorization: Bearer` |
+| Buscar | Selectores de aeropuertos de la API (**origen ≠ destino**), fechas con `DateTimePicker` (`minimumDate` hoy), ida o ida y vuelta, contadores de pasajeros (≥ 1 adulto, **infantes ≤ adultos**, máx. 9) | §7 Vuelos |
+| Resultados | `FlatList` con los 4 estados (cargando, error con **Reintentar**, vacío «No hay vuelos disponibles», datos), **pull-to-refresh** y **sondeo cada 12 s** que se detiene al salir; si el sondeo falla, se conserva lo último | §1.1 (sin mocks), §6.D |
+| Detalle | Itinerarios con horario, escalas y duración; **solo las cabinas con cupos** (ya filtradas por el BFF) | §7 Vuelos |
+| Confirmación | Retiene la oferta (cuenta regresiva del hold), formulario de cada pasajero, tarjeta con «Usar tarjeta de prueba», **un** `POST /reservas` con la clave de idempotencia del intento (`useRef`), botón deshabilitado mientras envía (doble toque = una reserva) | §1.1 (sin carrito), §5.1 |
+| Mis reservas | Lista con **badge** del estado del vuelo (A tiempo, Demorado, En vuelo, Cancelado), pull-to-refresh y sondeo de 12 s con `epochRef` (una respuesta vieja no repinta una reserva recién cancelada) | §6.C, §6.D, §7 |
+| Voucher | QR con `react-native-qrcode-svg`: el **código del pase** (BCBP) si ya hizo check-in, si no `BOOKING-RESERVA:<PNR>`. Botón **Check-in** (desde 48 h antes de la salida) y **Cancelar** (si el vuelo no salió: muestra la cotización y el backend decide) | §6.A, §6.B |
+
+**Regla de cancelación (§6.A):** nuestra política **no** es de 24 h: se puede cancelar hasta la salida y el reembolso depende de la
+tarifa (lo calcula Post-sale). La app ofrece cancelar si la salida es futura y la reserva está activa, y siempre muestra la
+cotización antes de confirmar.
+
+---
+
+## 4. Código (`mobile_react_native/`, estructura de la guía §4)
+
+```
+mobile_react_native/
+├── App.tsx · app.json · eas.json (APK, perfil preview) · .env.example · .gitignore (el de la guía §2)
+└── src/
+    ├── config.ts                 EXPO_PUBLIC_API_URL, EXPO_PUBLIC_PAYMENT_API_URL, EXPO_PUBLIC_PAYMENT_PUBLIC_KEY (pública)
+    ├── api/client.ts             axios: Content-Type/Accept, X-Correlation-Id por petición, token, huella; 20 s / 45 s; mensajeDeError (detail del ProblemDetails)
+    ├── api/movil.ts              una función por operación de la tabla §2
+    ├── api/pagos.ts              Payment API (tokenizar y autorizar)
+    ├── auth/sesion.ts            expo-secure-store (APP-D1)
+    ├── types/index.ts            tipos + normalizadores tolerantes (aNumero, extraerLista, normalizarOferta…), sin `any`
+    ├── lib/reglas.ts             puedeCancelar, puedeHacerCheckIn, badge del vuelo, totales (funciones puras, con pruebas)
+    ├── navigation/AppNavigator.tsx
+    └── screens/                  Ingreso, Buscar, Resultados, Detalle, Confirmacion, MisReservas, Voucher
+```
+
+Prohibido (§1.1): carrito, mocks o valores inventados (un precio ausente se muestra «Precio no disponible»), pantallas de
+administración, pestañas inferiores, claves secretas en la app (solo la `pk_test` pública).
+
+---
+
+## 5. Fases
+
+| Fase | Qué | Cómo se verifica |
+|---|---|---|
+| **APP-0** | Crear el proyecto Expo SDK 58 (TypeScript), dependencias con ≥2 semanas (`npx expo install`), `.gitignore`, `.env.example`, `eas.json` | `npx tsc --noEmit` y `npx expo install --check` sin errores; `git status` solo en `mobile_react_native/` |
+| **APP-1** | Base: config, cliente HTTP, tipos y normalizadores, sesión, navegación, pantalla de Ingreso | Pruebas unitarias de normalizadores y reglas; login real contra la nube |
+| **APP-2** | Buscar, Resultados (sondeo y pull-to-refresh) y Detalle | Búsqueda real contra la nube; estados vacío y error |
+| **APP-3** | Confirmación: hold, pasajeros, tarjeta, reserva y Voucher | Compra real con la tarjeta de prueba; doble toque = una reserva |
+| **APP-4** | Mis reservas, check-in y cancelación | Check-in y cancelación reales; el estado no «rebota» con el sondeo |
+| **APP-5** | Checklist §10, prueba en tu celular con **Expo Go**, APK con EAS (`eas build -p android --profile preview`, con tu cuenta) y la **guía de uso de Expo Go** para ti | Todo el checklist marcado; APK instalado en un celular real |
+
+Al final: una entrada en `CAMBIOS.md` y un commit (lo que va fuera de `mobile_react_native/`, solo documentación, se sube aparte
+cuando termine el RDA3).
