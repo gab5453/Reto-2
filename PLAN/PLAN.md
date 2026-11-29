@@ -872,6 +872,11 @@ Los contratos se escriben **antes** que el código. **No se borra ni modifica** 
   `@nestjs/graphql` 14.2.0). Commit `7940582` (CI y 21 imágenes en verde), desplegado en Azure; los 3 BFF suman ≈210 MB y
   quedan ≈1,19 GB disponibles (el gateway bajó de 82 a 66 MB). La web nueva la publica el responsable.
 
+### Reto 3 (RDA3) — App React Native para clientes (`PLAN/PLAN_RETO3_APP.md`) — ✅ Terminada (29/11)
+- `mobile_react_native/` (Expo SDK 58 + TypeScript, commit `a6b6199`): consume solo el BFF Móvil y la Payment API; ingreso,
+  búsqueda, detalle, compra (una reserva con `Idempotency-Key`), mis reservas con el estado del vuelo, voucher con QR, check-in y
+  cancelación. APK con EAS probado en un celular real; checklist §10 de la guía completo. Sin cambios en el backend.
+
 ---
 
 ## 7. Registro de decisiones

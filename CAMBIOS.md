@@ -3666,3 +3666,21 @@ cierre de puertas −15 min). Para el pasajero que no puede mostrar su pase: el 
   responsable. En la nube responden las rutas de los 3 BFF y `/api/graphql`. Memoria de la VM: 29 contenedores, ≈1 190 MB
   disponibles (antes ≈1 138); bff-web 74 MB, bff-admin 77 MB, bff-movil 60 MB, gateway 66 MB (antes 82). La web nueva (build
   con `VITE_GATEWAY_URL`) la publica el responsable con `swa deploy`.
+
+### 29/11 — Reto 3 (RDA3): app React Native para clientes (`PLAN/PLAN_RETO3_APP.md`, commit `a6b6199`)
+
+- **Pedido:** la app móvil del Reto 3 con lo esencial de la parte de clientes de la web, resumida para gastar pocos recursos,
+  siguiendo `GUIA_MIGRACION_REACT_NATIVE_SOCIOS_RDA3.md` (Expo + TypeScript) y sin tocar el backend.
+- **Antes de empezar:** ESLint de la raíz ignora `mobile_react_native/` (`4988b61`) y el plan aprobado se subió (`c27caa1`), así el
+  RDA3 solo cambia esa carpeta. Decisiones APP-D1 a APP-D4: sesión en `expo-secure-store`, pruebas contra la nube, fuera de la app
+  lo que no es esencial (asiento, maletas, cambio de fecha, perfil, asistencia, modo sin conexión), Expo SDK 58.
+- **Hecho:** `mobile_react_native/` consume solo el BFF Móvil y la Payment API: ingreso, búsqueda, resultados (sondeo de 12 s y
+  pull-to-refresh), detalle con tarifas con cupos, confirmación (hold, pasajeros, tarjeta y UNA reserva con `Idempotency-Key`), mis
+  reservas con el estado del vuelo y voucher con QR real, check-in y cancelación. Nuestra política de cancelación no es de 24 h (se
+  cancela hasta la salida; la cotización muestra el reembolso).
+- **Pedidos del responsable al probarla:** logo e íconos de EcoAirlines, botón «Pagar» que quedaba tapado por la barra de Android,
+  fecha de nacimiento con calendario limitado a las edades válidas (mismas reglas del backend) y validación de la cédula.
+- **APK:** EAS con la cuenta del responsable. El primer build falló por el `package-lock.json` hecho en Windows (faltaban
+  `@emnapi/*`, opcionales de otra plataforma); reproducido en Docker con Node 22 y corregido. APK probado en un celular real.
+- **Verificación:** `tsc --noEmit` sin errores, 23 pruebas unitarias, prueba de humo contra la nube y el checklist §10 de la guía
+  completo (`PLAN/PLAN_RETO3_APP.md` §6).

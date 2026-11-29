@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Fecha | 29/11/2026 |
-| Estado | **Aprobado (29/11)** por el responsable. En curso: APP-0 |
+| Estado | **Terminado (29/11)**: APP-0 a APP-5 ✅; APK probado en un celular real; commit `a6b6199` (§6) |
 | Guía | `GUIA_MIGRACION_REACT_NATIVE_SOCIOS_RDA3.md` (Expo + TypeScript; socio de **Vuelos**, §7) |
 | Qué es | Una app **solo para el cliente**: lo esencial de la parte de clientes de la web, resumido para gastar pocos recursos en teléfonos de gama baja. Consume **solo** el BFF Móvil (`/api/bff/movil`, `contract/bff-movil.openapi.yaml`) y la Payment API para la tarjeta |
 | Qué NO cambia | **Nada fuera de `mobile_react_native/`** (regla de oro de la guía, §1): ni el backend, ni los contratos, ni Compose, ni la CI. Los 4 BFF ya están desplegados (`PLAN/PLAN_RETO3_BFF.md`) |
@@ -104,3 +104,45 @@ administración, pestañas inferiores, claves secretas en la app (solo la `pk_te
 
 Al final: una entrada en `CAMBIOS.md` y un commit (lo que va fuera de `mobile_react_native/`, solo documentación, se sube aparte
 cuando termine el RDA3).
+
+---
+
+## 6. Resultado (29/11)
+
+**Hecho:** `mobile_react_native/` (commit `a6b6199`, 35 archivos, nada fuera de la carpeta). Expo SDK 58 (`expo@58.0.25`) y
+todas las librerías con ≥ 2 semanas. Las 7 pantallas del §3 y la tabla §2.1 en `mobile_react_native/README.md`.
+
+**Cambios pedidos por el responsable al probarla (29/11):**
+1. **Logo:** la hoja de la web en SVG (ingreso y cabecera), la paleta de colores de la web y el ícono del lanzador (normal y
+   adaptativo de Android) generados desde los íconos de la web.
+2. **El botón «Pagar» quedaba tapado** por la barra de navegación de Android (edge-to-edge en Android 15): todas las pantallas con
+   scroll reservan ese alto (`useRellenoInferior`). Error mío: no lo había previsto.
+3. **Fecha de nacimiento con calendario**, limitado a las fechas válidas para el tipo de pasajero el día del vuelo (las mismas
+   reglas del backend: adulto ≥ 15, joven 12–14, niño 2–11, infante < 2 también el día del último vuelo; nunca futura). También el
+   vencimiento del pasaporte (no antes del último vuelo) y la cédula ecuatoriana se validan en la app antes de enviar (mismo algoritmo
+   del backend; comparado en 60 000 números al azar).
+
+**APK (APP-5):** EAS, perfil `preview`, con la cuenta del responsable; la clave pública de la pasarela como variable de EAS (el
+`.env` no viaja). El primer build falló en «Install dependencies»: el `package-lock.json` generado en Windows (npm 11) omitía
+`@emnapi/core` y `@emnapi/runtime` (opcionales de otra plataforma, vía `vitest`) y el `npm ci` de EAS (Linux, Node 22, npm 10) los
+exige. Reproducido en Docker con `node:22.23.5` y corregido completando el lock con ese npm (solo esas 2 entradas; ninguna versión
+cambió). El segundo build funcionó y el APK se probó en un celular real.
+
+**Checklist §10 de la guía:**
+
+| Punto | Resultado |
+|---|---|
+| `git status` sin cambios fuera de `mobile_react_native/` | ✅ (el ajuste de ESLint y este plan se subieron antes de empezar) |
+| Tabla §2.1 completa y solo esas rutas | ✅ (`README.md` de la app; 11 operaciones del BFF Móvil + Payment API) |
+| `[]` → estado vacío con **Reintentar**, sin datos falsos | ✅ (`EstadoLista` en `ListEmptyComponent`; normalizadores sin valores inventados) |
+| Lo creado en Azure aparece sin reinstalar | ✅ (sondeo de 12 s y pull-to-refresh en Resultados y Mis reservas) |
+| Doble toque en «Confirmar» = una sola reserva | ✅ (`Idempotency-Key` por intención con `useRef` + bloqueo mientras envía; replay del ESB) |
+| Sin carrito ni administración | ✅ (revisado en el código; un ADMIN no puede ingresar a la app) |
+| `npx tsc --noEmit` sin errores y APK en un celular real | ✅ |
+
+**Verificación:** `tsc --noEmit` sin errores; 23 pruebas unitarias (normalizadores, reglas de cancelación, check-in, badge, QR,
+pasajeros, edades y cédula); prueba de humo de la capa de API contra la nube (`NUBE=1`); bundle de Android con Metro; APK en un
+celular real.
+
+**Pendiente menor:** desde el 10/12 actualizar `expo` a 58.1.x y `expo-crypto` a 58.0.9 (hoy tienen menos de 2 semanas) para que
+`npx expo install --check` quede limpio.

@@ -153,6 +153,10 @@ Los diagramas vigentes son `PLAN/modelo-conceptual-v8.png` y `PLAN/arquitectura-
   Payment API). Solo habla con sus dos BFF (BFF-3: `src/api/client.ts`; `operations.ts` → `/api/bff/web/graphql`, `admin.ts` y
   las suscripciones del panel → `/api/bff/admin/graphql`; origen en `VITE_GATEWAY_URL`) y con la Payment API (`src/api/payments.ts`);
   `tests/arquitectura-v2/web-graphql.spec.ts` valida cada documento contra el contrato de SU BFF y que vaya a su ruta.
+- App móvil (Reto 3, `PLAN/PLAN_RETO3_APP.md`): `mobile_react_native/` (Expo SDK 58, proyecto aparte: su propio `npm ci`,
+  `npx tsc --noEmit` y `npm test`; ESLint de la raíz la ignora). Solo usa el BFF Móvil y la Payment API; se prueba contra la nube
+  con Expo Go. APK: `npx eas-cli build -p android --profile preview` (clave pública en variables de EAS). Si cambian sus
+  dependencias, completar el lock con Node 22 en Docker (ver su README): el `npm ci` de EAS es Linux/npm 10.
 - Nube (V2.20): la verificación de despliegue mira el log de `desplegar.sh`, no solo su salida; `CORS_ORIGINS` de `infra/cloud/.env` autoriza solo la web publicada.
 - PWA (V2.19, D52): el service worker solo existe en producción (`npm run build` + `npm run preview -- --port 5173 --strictPort`) y
   guarda solo la aplicación: **nunca agregar `runtimeCaching`**. Lo que se usa sin conexión va en `src/lib/offline-trips.ts`, con lo
