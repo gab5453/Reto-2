@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "EcoAirlines",
+    "slug": "ecoairlines-movil",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.ecoairlines.movil"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#E8F5E9",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.ecoairlines.movil"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "scheme": "ecoairlines",
+    "extra": {
+      "eas": {
+        "projectId": "ec9c0fa0-65cc-473a-890b-49ae216f1ccc"
+      }
+    },
+    "owner": "gavas"
+  }
+}

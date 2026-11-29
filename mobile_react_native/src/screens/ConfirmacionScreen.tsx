@@ -1,0 +1,249 @@
+import * as Crypto from 'expo-crypto';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { KeyboardAvoidingView, Platform, ScrollView, Text, View } from 'react-native';
+import { codigoDeError, mensajeDeError } from '../api/client';
+import { crearReserva, retenerOferta } from '../api/movil';
+import { autorizarPago, type Tarjeta as DatosTarjeta, tarjetasDePrueba } from '../api/pagos';
+import { useSesion } from '../auth/SesionContext';
+import { aFechaIso, errorNacimiento, faltantesPasajero, type FechasViaje, formatoDinero, formatoFechaLarga, pasajerosVacios, rangoNacimiento, restarAnios, segundosHasta } from '../lib/reglas';
+import type { PropsDe } from '../navigation/AppNavigator';
+import type { Hold, PasajeroReserva } from '../types';
+import { Aviso, Boton, Campo, CampoFecha, Cargando, estilos, Opciones, Tarjeta, useRellenoInferior } from '../ui/componentes';
+
+const dia = (iso: string) => new Date(`${iso}T12:00:00`);
+
+const TIPOS: Record<PasajeroReserva['passengerType'], string> = { ADULT: 'Adulto', YOUTH: 'Joven', CHILD: 'Niño', INFANT: 'Infante' };
+
+/**
+ * Confirmación (guía §1.1 y §5.1): retiene la oferta, pide los pasajeros y la tarjeta y crea UNA reserva atómica.
+ * - Cada intención tiene su `Idempotency-Key`, generada UNA vez (useRef) y reutilizada en los reintentos: un timeout o un doble
+ *   toque nunca crean dos holds ni dos reservas.
+ * - La tarjeta va a la Payment API; la autorización se guarda y se reutiliza si la reserva falla y se reintenta (no se cobra dos veces).
+ * - Sin carrito: una oferta, un `POST /reservas`.
+ */
+export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confirmacion'>) {
+  const { oferta, selecciones, pasajeros } = route.params;
+  const { sesion } = useSesion();
+  const relleno = useRellenoInferior();
+  const hoy = aFechaIso(new Date());
+  // Fechas del viaje para validar edades y el pasaporte (las mismas que usa el backend: primer y último vuelo).
+  const viaje: FechasViaje = {
+    primero: oferta.itinerarios[0]?.salida.hora?.slice(0, 10) ?? hoy,
+    ultimo: (oferta.itinerarios.at(-1)?.llegada.hora ?? oferta.itinerarios.at(-1)?.salida.hora)?.slice(0, 10) ?? hoy,
+  };
+  const claveHold = useRef(Crypto.randomUUID());
+  const claveReserva = useRef(Crypto.randomUUID());
+  const referenciaPago = useRef<string | null>(null);
+  const enviando = useRef(false);
+
+  const [hold, setHold] = useState<Hold | null>(null);
+  const [errorHold, setErrorHold] = useState<string | null>(null);
+  const [restantes, setRestantes] = useState(0);
+  const [lista, setLista] = useState<PasajeroReserva[]>(() => {
+    const vacios = pasajerosVacios(pasajeros);
+    // El titular de la cuenta suele ser el primer pasajero: se precarga su nombre y su correo (editable).
+    const [nombre = '', ...apellidos] = (sesion?.usuario.nombre ?? '').split(' ');
+    return vacios.map((p, i) => (i === 0 ? { ...p, firstName: nombre, lastName: apellidos.join(' '), contact: { email: sesion?.usuario.email ?? '', phone: '' } } : p));
+  });
+  const [tarjeta, setTarjeta] = useState<DatosTarjeta>({ titular: '', numero: '', mes: 12, anio: new Date().getFullYear() + 2, cvv: '' });
+  const [faltan, setFaltan] = useState<string[]>([]);
+  const [procesando, setProcesando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const retener = useCallback(async () => {
+    setErrorHold(null);
+    try {
+      setHold(await retenerOferta(oferta.offerId, selecciones, pasajeros, claveHold.current));
+    } catch (e) {
+      setErrorHold(mensajeDeError(e));
+    }
+  }, [oferta.offerId, selecciones, pasajeros]);
+  useEffect(() => void retener(), [retener]);
+
+  // Cuenta regresiva del hold (precio y cupos congelados por unos minutos).
+  useEffect(() => {
+    if (!hold?.expiraEn) return;
+    const tick = () => setRestantes(segundosHasta(hold.expiraEn));
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [hold]);
+
+  const cambiar = (i: number, cambios: Partial<PasajeroReserva>) => setLista((prev) => prev.map((p, j) => (j === i ? { ...p, ...cambios } : p)));
+  // Un solo contacto para la reserva: el del primer pasajero se copia a todos (el contrato lo pide en cada uno).
+  const conContacto = (l: PasajeroReserva[]) => l.map((p) => ({ ...p, contact: l[0]!.contact, nationality: p.nationality.toUpperCase() }));
+
+  async function usarTarjetaDePrueba() {
+    try {
+      const aprobada = (await tarjetasDePrueba()).find((t) => t.resultado === 'AUTHORIZED');
+      if (!aprobada) return setError('La pasarela no ofrece una tarjeta de prueba aprobada.');
+      setTarjeta({ titular: lista[0]?.firstName ? `${lista[0].firstName} ${lista[0].lastName}`.trim() : 'PRUEBA', numero: aprobada.numero, mes: aprobada.mes, anio: aprobada.anio, cvv: aprobada.cvv });
+    } catch (e) {
+      setError(mensajeDeError(e));
+    }
+  }
+
+  async function confirmar() {
+    if (enviando.current || !hold) return; // evita el doble toque
+    const completos = conContacto(lista);
+    const pendientes = completos.flatMap((p, i) => faltantesPasajero(p, viaje, hoy).map((f) => `${i + 1}: ${f}`));
+    setFaltan(pendientes);
+    if (pendientes.length) return setError('Completa los datos marcados de los pasajeros.');
+    if (!referenciaPago.current && (tarjeta.numero.replace(/\D/g, '').length < 12 || tarjeta.cvv.length < 3 || !tarjeta.titular.trim())) return setError('Completa los datos de la tarjeta.');
+    if (!hold.total) return setError('El precio del hold no está disponible: vuelve a intentarlo.');
+
+    enviando.current = true;
+    setProcesando(true);
+    setError(null);
+    try {
+      if (!referenciaPago.current) {
+        const pago = await autorizarPago({ ...tarjeta, numero: tarjeta.numero.replace(/\D/g, '') }, hold.total, `EcoAirlines ${oferta.offerId}`);
+        if (!pago.paymentReference || pago.estado === 'DECLINED') {
+          setError(pago.rechazo === 'insufficient_funds' ? 'La tarjeta no tiene fondos suficientes. Prueba con otra.' : 'La tarjeta fue rechazada. Prueba con otra.');
+          return;
+        }
+        referenciaPago.current = pago.paymentReference;
+      }
+      const reserva = await crearReserva(hold.holdId, completos, referenciaPago.current, claveReserva.current);
+      navigation.reset({ index: 1, routes: [{ name: 'Buscar' }, { name: 'Voucher', params: { bookingId: reserva.bookingId } }] });
+    } catch (e) {
+      const codigo = codigoDeError(e);
+      if (codigo === 'HOLD_EXPIRED' || codigo === 'OFFER_NO_LONGER_AVAILABLE') setError(`${mensajeDeError(e)} Vuelve a buscar la oferta.`);
+      else setError(`${mensajeDeError(e)} Reintenta: no se duplicará tu reserva.`);
+    } finally {
+      enviando.current = false;
+      setProcesando(false);
+    }
+  }
+
+  if (!hold && !errorHold) return <Cargando />;
+  if (errorHold) {
+    return (
+      <View style={[estilos.pantalla, estilos.contenido]}>
+        <Aviso texto={`No se pudo retener la oferta: ${errorHold}`} />
+        <Boton titulo="Reintentar" onPress={() => void retener()} />
+        <Boton titulo="Volver a los resultados" secundario onPress={() => navigation.goBack()} />
+      </View>
+    );
+  }
+  const vencido = hold?.expiraEn ? restantes === 0 : false;
+
+  return (
+    <KeyboardAvoidingView style={estilos.pantalla} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView contentContainerStyle={[estilos.contenido, relleno]} keyboardShouldPersistTaps="handled">
+        <Tarjeta>
+          <View style={estilos.entre}>
+            <Text style={estilos.texto}>Total a pagar</Text>
+            <Text style={estilos.titulo}>{formatoDinero(hold?.total ?? null)}</Text>
+          </View>
+          <Text style={estilos.suave}>
+            {vencido ? 'La oferta retenida venció.' : `Precio y cupos retenidos por ${Math.floor(restantes / 60)}:${String(restantes % 60).padStart(2, '0')} min`}
+          </Text>
+        </Tarjeta>
+        {vencido ? <Boton titulo="Volver a buscar" secundario onPress={() => navigation.goBack()} /> : null}
+
+        {lista.map((p, i) => (
+          <Tarjeta key={p.passengerId}>
+            <Text style={estilos.subtitulo}>
+              Pasajero {i + 1} · {TIPOS[p.passengerType]}
+              {p.associatedAdultId ? ` (con el pasajero ${p.associatedAdultId.replace('PAX-', '')})` : ''}
+            </Text>
+            <Campo etiqueta="Nombres" value={p.firstName} onChangeText={(v) => cambiar(i, { firstName: v })} />
+            <Campo etiqueta="Apellidos" value={p.lastName} onChangeText={(v) => cambiar(i, { lastName: v })} />
+            <Opciones<PasajeroReserva['documentType']>
+              opciones={[
+                { valor: 'NATIONAL_ID', texto: 'Cédula' },
+                { valor: 'PASSPORT', texto: 'Pasaporte' },
+              ]}
+              valor={p.documentType}
+              onChange={(v) => cambiar(i, { documentType: v })}
+            />
+            <Campo etiqueta="Número de documento" value={p.documentNumber} onChangeText={(v) => cambiar(i, { documentNumber: v.trim() })} autoCapitalize="characters" />
+            {p.documentType === 'PASSPORT' ? (
+              <CampoFecha
+                etiqueta="Vencimiento del pasaporte"
+                valor={p.documentExpiryDate ?? ''}
+                minimo={dia(viaje.ultimo)}
+                maximo={dia(restarAnios(viaje.ultimo, -20))}
+                inicial={dia(viaje.ultimo)}
+                ayuda="Debe seguir vigente el día del último vuelo (obligatorio en vuelos internacionales)."
+                onChange={(v) => cambiar(i, { documentExpiryDate: v })}
+              />
+            ) : null}
+            <FechaNacimiento pasajero={p} viaje={viaje} hoy={hoy} marcar={faltan.length > 0} onChange={(v) => cambiar(i, { birthDate: v })} />
+            <Campo etiqueta="Nacionalidad (2 letras)" value={p.nationality} onChangeText={(v) => cambiar(i, { nationality: v.toUpperCase().slice(0, 2) })} autoCapitalize="characters" />
+            <Opciones<PasajeroReserva['gender']>
+              opciones={[
+                { valor: 'F', texto: 'Femenino' },
+                { valor: 'M', texto: 'Masculino' },
+                { valor: 'X', texto: 'Otro' },
+              ]}
+              valor={p.gender}
+              onChange={(v) => cambiar(i, { gender: v })}
+            />
+            {i === 0 ? (
+              <>
+                <Text style={estilos.suave}>Contacto de la reserva (se usa para todos los pasajeros)</Text>
+                <Campo etiqueta="Correo" value={p.contact.email} onChangeText={(v) => cambiar(0, { contact: { ...p.contact, email: v.trim() } })} keyboardType="email-address" autoCapitalize="none" />
+                <Campo etiqueta="Teléfono" value={p.contact.phone} onChangeText={(v) => cambiar(0, { contact: { ...p.contact, phone: v } })} keyboardType="phone-pad" placeholder="+593987654321" />
+              </>
+            ) : null}
+            {faltan.some((f) => f.startsWith(`${i + 1}:`)) ? <Aviso texto={`Falta o es inválido: ${faltan.filter((f) => f.startsWith(`${i + 1}:`)).map((f) => f.slice(f.indexOf(':') + 2)).join(', ')}`} /> : null}
+          </Tarjeta>
+        ))}
+
+        <Tarjeta>
+          <View style={estilos.entre}>
+            <Text style={estilos.subtitulo}>Tarjeta</Text>
+            <Boton titulo="Usar tarjeta de prueba" secundario onPress={() => void usarTarjetaDePrueba()} />
+          </View>
+          {referenciaPago.current ? (
+            <Aviso texto="Pago ya autorizado: al reintentar no se vuelve a cobrar." tipo="info" />
+          ) : (
+            <>
+              <Campo etiqueta="Titular" value={tarjeta.titular} onChangeText={(v) => setTarjeta((t) => ({ ...t, titular: v }))} autoCapitalize="characters" />
+              <Campo etiqueta="Número" value={tarjeta.numero} onChangeText={(v) => setTarjeta((t) => ({ ...t, numero: v }))} keyboardType="number-pad" placeholder="4242 4242 4242 4242" />
+              <View style={estilos.fila}>
+                <View style={{ flex: 1 }}>
+                  <Campo etiqueta="Mes" value={String(tarjeta.mes)} onChangeText={(v) => setTarjeta((t) => ({ ...t, mes: Number(v.replace(/\D/g, '')) || 0 }))} keyboardType="number-pad" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Campo etiqueta="Año" value={String(tarjeta.anio)} onChangeText={(v) => setTarjeta((t) => ({ ...t, anio: Number(v.replace(/\D/g, '')) || 0 }))} keyboardType="number-pad" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Campo etiqueta="CVV" value={tarjeta.cvv} onChangeText={(v) => setTarjeta((t) => ({ ...t, cvv: v.replace(/\D/g, '').slice(0, 4) }))} keyboardType="number-pad" secureTextEntry />
+                </View>
+              </View>
+            </>
+          )}
+          <Text style={estilos.suave}>La tarjeta va directo a la pasarela de pagos; EcoAirlines solo recibe la referencia del pago.</Text>
+        </Tarjeta>
+
+        {error ? <Aviso texto={error} /> : null}
+        <Boton titulo={`Pagar ${formatoDinero(hold?.total ?? null)} y reservar`} onPress={() => void confirmar()} cargando={procesando} deshabilitado={vencido} />
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+/**
+ * Fecha de nacimiento con calendario (no a mano): solo deja elegir fechas válidas para el tipo de pasajero el día del vuelo
+ * (las mismas reglas del backend) y explica el rango. Así nadie «nace mañana» ni hay un adulto nacido el año pasado.
+ */
+function FechaNacimiento({ pasajero, viaje, hoy, marcar, onChange }: { pasajero: PasajeroReserva; viaje: FechasViaje; hoy: string; marcar: boolean; onChange: (iso: string) => void }) {
+  const { min, max } = rangoNacimiento(pasajero.passengerType, viaje, hoy);
+  const error = pasajero.birthDate || marcar ? errorNacimiento(pasajero.passengerType, pasajero.birthDate, viaje, hoy) : null;
+  const inicial = pasajero.passengerType === 'ADULT' ? restarAnios(hoy, 30) : max;
+  return (
+    <CampoFecha
+      etiqueta="Fecha de nacimiento"
+      valor={pasajero.birthDate}
+      minimo={dia(min)}
+      maximo={dia(max)}
+      inicial={dia(inicial)}
+      ayuda={pasajero.passengerType === 'ADULT' ? `Nacido hasta el ${formatoFechaLarga(max)}.` : `Entre el ${formatoFechaLarga(min)} y el ${formatoFechaLarga(max)}.`}
+      error={error ?? undefined}
+      onChange={onChange}
+    />
+  );
+}
