@@ -5,7 +5,7 @@
 #     --build-arg EXTRA_WORKSPACES=packages/graphql-bff .
 # Etapa 1 instala las dependencias del servicio y de sus librerías, y compila todo. Etapa 2 solo copia lo necesario y corre como
 # usuario sin privilegios.
-FROM node:24.22.1-alpine AS build
+FROM node:24.22.3-alpine AS build
 ARG SERVICE_DIR
 # Librerías del monorepo que el servicio usa además de packages/shared (separadas por espacios). Vacío en casi todos.
 ARG EXTRA_WORKSPACES=""
@@ -26,7 +26,7 @@ RUN extra="$(for w in ${EXTRA_WORKSPACES}; do printf -- '--workspace %s ' "$w"; 
  && npm prune --omit=dev --workspace packages/shared ${extra} --workspace ${SERVICE_DIR} --include-workspace-root=false \
  && mkdir -p packages/graphql-bff/dist
 
-FROM node:24.22.1-alpine
+FROM node:24.22.3-alpine
 ARG SERVICE_DIR
 ENV NODE_ENV=production SERVICE_DIR=${SERVICE_DIR}
 WORKDIR /repo
