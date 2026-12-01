@@ -14,7 +14,9 @@ import {
   msProblem,
   OTHER_BOOKING_ID,
   PASSENGER,
+  PROFILE,
   QUOTE,
+  SEAT_MAP,
   searchResponse,
   TOKEN_RESPONSE,
 } from '../../../../tests/support/bff-movil-fixtures.js';
@@ -156,6 +158,8 @@ describe('catálogo', () => {
     expect(ida.tarifas.map((t: { cabina: string }) => t.cabina)).toEqual(['ECONOMY', 'PREMIUM_ECONOMY', 'BUSINESS']);
     expect(ida.tarifas[0]).toEqual({ cabina: 'ECONOMY', marca: 'SEMILLA', total: { moneda: 'USD', total: '244.75' }, cupos: 42 });
     expect(ida).toMatchObject({ itineraryId: 'ITI-O0', escalas: 0, duracionMinutos: 55, vuelos: ['EA100'], salida: { aeropuerto: 'UIO' }, llegada: { aeropuerto: 'GYE' } });
+    // 1.1.0: cada vuelo con su segmentId (para el mapa de asientos y `assignedSeats`).
+    expect(ida.tramos).toEqual([{ segmentId: expect.stringMatching(/^SEG-EA100-\d{8}$/), vuelo: 'EA100' }]);
     const text = JSON.stringify(response.body);
     for (const internal of ['airline', 'fareRules', 'baggageAllowance', 'pricePerPassengerType', 'extraCheckedBaggagePrice', 'marketingCarrier', 'aircraft', 'segments']) expect(text).not.toContain(internal);
   });
@@ -360,5 +364,82 @@ describe('voucher, check-in y cancelación', () => {
     expectContract('GET', '/reservas/{bookingId}/cotizacion-cancelacion', response);
     expect(response.body.code).toBe('PROVIDER_UNAVAILABLE');
     expect(Number(response.headers['retry-after'])).toBeGreaterThan(0);
+  });
+});
+
+describe('1.1.0: asientos, boletos y perfil (Reto 3, fase 2)', () => {
+  it('★ mapa de asientos: solo la cabina pedida, compacto (número, libre y características si tiene)', async () => {
+    fakes['MS.Vuelos'].on('GET', '/api/v2/vuelos/offers/OFF-1/seatmap', { body: SEAT_MAP });
+    const response = await http().get(`${P}/ofertas/OFF-1/asientos?segmentId=SEG-EA100&cabina=ECONOMY`).set('Authorization', tokens.customer()).expect(200);
+    expectContract('GET', '/ofertas/{offerId}/asientos', response);
+    expect(fakes['MS.Vuelos'].last()!.path).toBe('/api/v2/vuelos/offers/OFF-1/seatmap?segmentId=SEG-EA100');
+    expect(response.body).toEqual({
+      segmentId: 'SEG-EA100',
+      cabinas: [{ cabina: 'ECONOMY', filas: [{ fila: 14, asientos: [{ numero: '14A', disponible: true, caracteristicas: ['WINDOW'] }, { numero: '14B', disponible: false }] }] }],
+    });
+    const todas = await http().get(`${P}/ofertas/OFF-1/asientos?segmentId=SEG-EA100`).set('Authorization', tokens.customer()).expect(200);
+    expect(todas.body.cabinas.map((c: { cabina: string }) => c.cabina)).toEqual(['ECONOMY', 'BUSINESS']);
+  });
+
+  it('mapa de asientos sin segmentId o con una cabina inválida → 400 sin llamar a MS.Vuelos', async () => {
+    expect((await http().get(`${P}/ofertas/OFF-1/asientos`).set('Authorization', tokens.customer()).expect(400)).body.invalidParams[0].name).toBe('segmentId');
+    await http().get(`${P}/ofertas/OFF-1/asientos?segmentId=S&cabina=TURISTA`).set('Authorization', tokens.customer()).expect(400);
+    expect(allCalls(fakes)).toHaveLength(0);
+  });
+
+  it('★ el asiento elegido viaja en assignedSeats del pasajero hasta MS.Reservas (la saga lo valida antes de cobrar)', async () => {
+    fakes['MS.Reservas'].on('POST', '/api/v2/ecoairlines/bookings', { status: 201, body: bookingDetail() });
+    const conAsiento = { ...PASSENGER, assignedSeats: [{ segmentId: 'SEG-EA100', seatNumber: '14A' }] };
+    await http().post(`${P}/reservas`).set('Authorization', tokens.customer()).set('Idempotency-Key', newKey()).send({ holdId: HOLD_ID, pasajeros: [conAsiento], paymentReference: 'PAY-1' }).expect(201);
+    expect(fakes['MS.Reservas'].last()!.json.booking.passengers[0].assignedSeats).toEqual([{ segmentId: 'SEG-EA100', seatNumber: '14A' }]);
+  });
+
+  it('★ el voucher trae el boleto electrónico de cada pasajero', async () => {
+    fakes['MS.Reservas'].on('GET', `/api/v2/vuelos/bookings/${BOOKING_ID}`, { body: bookingDetail() });
+    fakes['MS.Reservas'].on('GET', `/api/v2/vuelos/bookings/${BOOKING_ID}/boarding-passes`, { status: 409, body: msProblem(409, 'BOARDING_PASS_NOT_AVAILABLE', 'Aún sin check-in.') });
+    const response = await http().get(`${P}/reservas/${BOOKING_ID}/voucher`).set('Authorization', tokens.customer()).expect(200);
+    expectContract('GET', '/reservas/{bookingId}/voucher', response);
+    expect(response.body.boletos).toEqual([{ passengerId: 'PAX-1', numero: '2391234567890', estado: 'ISSUED' }]);
+  });
+
+  it('★ perfil: sin la asistencia médica (dato de salud); 404 si todavía no lo guardó', async () => {
+    fakes['MS.Clientes'].on('GET', '/api/v2/ecoairlines/customers/me', { body: PROFILE });
+    const response = await http().get(`${P}/perfil`).set('Authorization', tokens.customer()).expect(200);
+    expectContract('GET', '/perfil', response);
+    expect(response.body).toMatchObject({ firstName: 'Ana', documentType: 'PASSPORT', actualizado: '2026-11-30T15:00:00Z' });
+    expect(JSON.stringify(response.body)).not.toMatch(/WHEELCHAIR|defaultAssistance|Silla/);
+
+    fakes['MS.Clientes'].on('GET', '/api/v2/ecoairlines/customers/me', { status: 404, body: msProblem(404, 'NOT_FOUND', 'Sin perfil.') });
+    expectContract('GET', '/perfil', await http().get(`${P}/perfil`).set('Authorization', tokens.customer()).expect(404));
+  });
+
+  const { defaultAssistance: _salud, updatedAt: _fecha, ...datosPerfil } = PROFILE;
+
+  it('★ guardar el perfil CONSERVA la asistencia que el cliente guardó en la web (el backend reemplaza el perfil completo)', async () => {
+    fakes['MS.Clientes'].on('GET', '/api/v2/ecoairlines/customers/me', { body: PROFILE });
+    fakes['MS.Clientes'].on('PUT', '/api/v2/ecoairlines/customers/me', (call) => ({ body: { ...call.json, updatedAt: '2026-12-01T10:00:00Z' } }));
+    const response = await http().put(`${P}/perfil`).set('Authorization', tokens.customer()).send({ ...datosPerfil, firstName: 'Ana María' }).expect(200);
+    expectContract('PUT', '/perfil', response);
+    const enviado = fakes['MS.Clientes'].last('PUT')!.json;
+    expect(enviado).toMatchObject({ firstName: 'Ana María', defaultAssistance: PROFILE.defaultAssistance });
+    expect(JSON.stringify(response.body)).not.toMatch(/WHEELCHAIR/);
+  });
+
+  it('primer guardado (no había perfil, 404): se guarda tal cual; si el MS no responde al leer, NO se guarda (no se borra la asistencia)', async () => {
+    fakes['MS.Clientes'].on('GET', '/api/v2/ecoairlines/customers/me', { status: 404, body: msProblem(404, 'NOT_FOUND', 'Sin perfil.') });
+    fakes['MS.Clientes'].on('PUT', '/api/v2/ecoairlines/customers/me', (call) => ({ body: { ...call.json, updatedAt: '2026-12-01T10:00:00Z' } }));
+    await http().put(`${P}/perfil`).set('Authorization', tokens.customer()).send(datosPerfil).expect(200);
+    expect(fakes['MS.Clientes'].last('PUT')!.json).not.toHaveProperty('defaultAssistance');
+
+    fakes['MS.Clientes'].reset();
+    fakes['MS.Clientes'].on('GET', '/api/v2/ecoairlines/customers/me', { status: 503, body: msProblem(503, 'PROVIDER_UNAVAILABLE', 'No disponible.') });
+    await http().put(`${P}/perfil`).set('Authorization', tokens.customer()).send(datosPerfil).expect(503);
+    expect(fakes['MS.Clientes'].last('PUT')).toBeUndefined();
+  });
+
+  it('★ la app no puede enviar datos de salud en el perfil: defaultAssistance → 400 sin llamar a MS.Clientes', async () => {
+    const response = await http().put(`${P}/perfil`).set('Authorization', tokens.customer()).send({ ...datosPerfil, defaultAssistance: { type: 'WHEELCHAIR' } }).expect(400);
+    expect(response.body.invalidParams).toEqual([expect.objectContaining({ name: 'defaultAssistance' })]);
+    expect(allCalls(fakes)).toHaveLength(0);
   });
 });

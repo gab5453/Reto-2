@@ -3684,3 +3684,16 @@ cierre de puertas −15 min). Para el pasajero que no puede mostrar su pase: el 
   `@emnapi/*`, opcionales de otra plataforma); reproducido en Docker con Node 22 y corregido. APK probado en un celular real.
 - **Verificación:** `tsc --noEmit` sin errores, 23 pruebas unitarias, prueba de humo contra la nube y el checklist §10 de la guía
   completo (`PLAN/PLAN_RETO3_APP.md` §6).
+
+### 01/12 — Reto 3, mejoras M1 y M2: guía de vuelos de Booking, cerrar sesión y BFF Móvil 1.1.0 (`PLAN/PLAN_RETO3_APP.md` §7)
+
+- **Pedido:** comparar la app con la guía de vuelos de Booking (`guia-reto3-app-movil-vuelos.md`), agregar cerrar sesión y lo que
+  falte. Decisiones APP-D5 (barra inferior Inicio · Reservas · Cuenta) y APP-D6 (asientos, boleto y perfil: solo cambia el BFF
+  Móvil; el gateway se redespliega sin cambiar su código).
+- **M1 (app):** pestañas, cerrar sesión, acción principal fija abajo, código de soporte en los errores, «cancelada» solo si el
+  servidor lo confirma, Mis reservas sin perder páginas, intento de pago reutilizable, letra grande, barra de estado; prueba
+  `lockfile.test.mjs`.
+- **M2 (BFF Móvil 1.1.0):** `tramos` con `segmentId`, mapa de asientos compacto, boletos en el voucher y perfil (conservando la
+  asistencia médica que el backend borraría al reemplazar el perfil).
+- **Verificación:** app 28 pruebas y `tsc`; BFF 45 pruebas (8 nuevas, 2 mutaciones detectadas); gateway 10; suite 1 650 en verde;
+  Redocly 0 errores; tipos, ESLint y oxlint sin errores.

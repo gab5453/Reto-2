@@ -54,17 +54,34 @@ export function problemaDe(e: unknown): Problema | undefined {
 /** `code` estable del error (la app decide por él, nunca por el número HTTP). */
 export const codigoDeError = (e: unknown): string | undefined => problemaDe(e)?.code;
 
-/** Mensaje legible: `detail` del ProblemDetails (o su `title`), plazo vencido o sin conexión. */
+/**
+ * Código de soporte de un error (guía de vuelos: «muestren el X-Correlation-Id como código de soporte»): con él se encuentra
+ * la petición en el panel de monitoreo (Telemetría y Grafana). Es el `correlation_id` del ProblemDetails, la cabecera de la
+ * respuesta o, si no hubo respuesta (sin red), el que envió la app.
+ */
+export function codigoSoporte(e: unknown): string | undefined {
+  if (!isAxiosError(e)) return undefined;
+  const p = problemaDe(e) as (Problema & { correlation_id?: string }) | undefined;
+  const deRespuesta = e.response?.headers?.['x-correlation-id'];
+  const enviado = e.config?.headers?.get?.('X-Correlation-Id');
+  const valor = p?.correlation_id ?? (typeof deRespuesta === 'string' ? deRespuesta : undefined) ?? (typeof enviado === 'string' ? enviado : undefined);
+  return valor || undefined;
+}
+
+/** Mensaje legible: `detail` del ProblemDetails (o su `title`), plazo vencido o sin conexión, con el código de soporte. */
 export function mensajeDeError(e: unknown): string {
+  const codigo = codigoSoporte(e);
+  const conCodigo = (texto: string) => (codigo ? `${texto}\nCódigo de soporte: ${codigo}` : texto);
   if (isAxiosError(e)) {
-    if (e.code === 'ECONNABORTED' || e.code === 'ETIMEDOUT') return 'El servidor tardó demasiado en responder.';
+    if (e.code === 'ECONNABORTED' || e.code === 'ETIMEDOUT') return conCodigo('El servidor tardó demasiado en responder.');
     const p = problemaDe(e);
     if (p) {
       const campo = p.invalidParams?.[0];
       const base = p.detail ?? p.title ?? p.message ?? `Error del servidor (HTTP ${e.response?.status ?? '?'}).`;
-      return campo?.name && campo.reason ? `${base} (${campo.name}: ${campo.reason})` : base;
+      return conCodigo(campo?.name && campo.reason ? `${base} (${campo.name}: ${campo.reason})` : base);
     }
-    if (e.response) return `Error del servidor (HTTP ${e.response.status}).`;
+    if (e.response) return conCodigo(`Error del servidor (HTTP ${e.response.status}).`);
+    return conCodigo('No se pudo conectar con el servidor. Revisa tu conexión.');
   }
   return 'No se pudo conectar con el servidor. Revisa tu conexión.';
 }

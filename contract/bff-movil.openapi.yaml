@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: BFF Móvil — EcoAirlines para la app React Native (REST compacto)
-  version: 1.0.0
+  version: 1.1.0
   license:
     name: Uso académico — Integración de Sistemas (sin licencia de distribución)
   description: |
@@ -60,6 +60,8 @@ tags:
     description: Retener la oferta y crear la reserva
   - name: Mis reservas
     description: Lista, voucher, check-in y cancelación
+  - name: Cuenta
+    description: Perfil de viajero (opcional) para completar al primer pasajero
 security:
   - UserJwt: []
 
@@ -220,6 +222,62 @@ paths:
         '410':
           $ref: '#/components/responses/Problem'
         '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+
+  /ofertas/{offerId}/asientos:
+    get:
+      tags: [Reserva]
+      operationId: obtenerAsientos
+      summary: Mapa de asientos de un tramo de la oferta (elegir asiento es opcional)
+      description: |
+        → MS.Vuelos `getSeatMap`. Vista compacta para el teléfono: solo la cabina pedida (`cabina`, la de la tarifa elegida:
+        el backend no acepta un asiento de otra cabina, `SEAT_CABIN_MISMATCH`), sin el estado detallado de cada asiento.
+        El asiento elegido viaja en `pasajeros[].assignedSeats` de `POST /reservas`; la saga lo valida ANTES de cobrar
+        (`SEAT_TAKEN` si alguien lo tomó). Si no se elige, se asigna uno en el check-in.
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - name: offerId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 200
+        - name: segmentId
+          in: query
+          required: true
+          schema:
+            type: string
+            maxLength: 100
+        - name: cabina
+          in: query
+          required: false
+          description: Si llega, solo esa cabina (menos datos).
+          schema:
+            type: string
+            enum: [ECONOMY, PREMIUM_ECONOMY, BUSINESS, FIRST]
+      responses:
+        '200':
+          description: Mapa de asientos
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MapaAsientos'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '410':
+          $ref: '#/components/responses/Problem'
+        '429':
           $ref: '#/components/responses/Problem'
         '503':
           $ref: '#/components/responses/Problem'
@@ -419,6 +477,69 @@ paths:
         '409':
           $ref: '#/components/responses/Problem'
         '410':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+
+  /perfil:
+    get:
+      tags: [Cuenta]
+      operationId: obtenerPerfil
+      summary: Perfil de viajero del cliente (opcional)
+      description: |
+        → MS.Clientes `getMyProfile`, sin la asistencia médica (dato de salud: la app no la maneja). `404` si el cliente
+        todavía no guardó su perfil.
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Perfil
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Perfil'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+    put:
+      tags: [Cuenta]
+      operationId: guardarPerfil
+      summary: Crear o reemplazar el perfil de viajero
+      description: |
+        → MS.Clientes `getMyProfile` + `saveMyProfile`. El backend REEMPLAZA el perfil completo: el BFF conserva la asistencia
+        predeterminada que el cliente haya guardado en la web (la app no la envía ni la ve). Es idempotente por naturaleza
+        (un reintento guarda lo mismo): no lleva `Idempotency-Key`.
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PerfilRequest'
+      responses:
+        '200':
+          description: Perfil guardado
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Perfil'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
           $ref: '#/components/responses/Problem'
         '503':
           $ref: '#/components/responses/Problem'
@@ -639,7 +760,7 @@ components:
 
     Itinerario:
       type: object
-      required: [itineraryId, salida, llegada, escalas, duracionMinutos, vuelos, tarifas]
+      required: [itineraryId, salida, llegada, escalas, duracionMinutos, vuelos, tramos, tarifas]
       additionalProperties: false
       properties:
         itineraryId:
@@ -658,6 +779,18 @@ components:
           description: Números de vuelo, en orden (p. ej. `["EA102"]`).
           items:
             type: string
+        tramos:
+          type: array
+          description: "1.1.0: cada vuelo con su `segmentId`, para pedir el mapa de asientos y enviar `assignedSeats`."
+          items:
+            type: object
+            required: [segmentId, vuelo]
+            additionalProperties: false
+            properties:
+              segmentId:
+                type: string
+              vuelo:
+                type: string
         tarifas:
           type: array
           description: Solo las cabinas con cupos.
@@ -823,7 +956,7 @@ components:
 
     Voucher:
       type: object
-      required: [bookingId, pnr, estado, tramos, pasajeros, pases]
+      required: [bookingId, pnr, estado, tramos, pasajeros, boletos, pases]
       additionalProperties: false
       properties:
         bookingId:
@@ -861,6 +994,23 @@ components:
               nombre:
                 type: string
                 description: Nombre y apellido, como en el documento.
+        boletos:
+          type: array
+          description: "1.1.0: el boleto electrónico de cada pasajero (vacío mientras se emiten)."
+          items:
+            type: object
+            required: [passengerId, numero, estado]
+            additionalProperties: false
+            properties:
+              passengerId:
+                type: string
+              numero:
+                type: string
+                nullable: true
+                description: Número del boleto electrónico (`null` hasta que se emite).
+              estado:
+                type: string
+                enum: [PENDING, ISSUING, ISSUED, FAILED, VOIDED, REFUNDED]
         pases:
           type: array
           description: Uno por pasajero y tramo, solo después del check-in.
@@ -885,6 +1035,134 @@ components:
               tipoCodigo:
                 type: string
                 enum: [AZTEC, PDF417, QR]
+
+    MapaAsientos:
+      type: object
+      required: [segmentId, cabinas]
+      additionalProperties: false
+      properties:
+        segmentId:
+          type: string
+        cabinas:
+          type: array
+          items:
+            type: object
+            required: [cabina, filas]
+            additionalProperties: false
+            properties:
+              cabina:
+                type: string
+                enum: [ECONOMY, PREMIUM_ECONOMY, BUSINESS, FIRST]
+              filas:
+                type: array
+                items:
+                  type: object
+                  required: [fila, asientos]
+                  additionalProperties: false
+                  properties:
+                    fila:
+                      type: integer
+                    asientos:
+                      type: array
+                      items:
+                        type: object
+                        required: [numero, disponible]
+                        additionalProperties: false
+                        properties:
+                          numero:
+                            type: string
+                            example: 12A
+                          disponible:
+                            type: boolean
+                          caracteristicas:
+                            type: array
+                            description: Solo si tiene alguna (ventana, pasillo, más espacio, salida de emergencia).
+                            items:
+                              type: string
+                              enum: [WINDOW, AISLE, EXTRA_LEGROOM, EMERGENCY_EXIT]
+
+    PerfilRequest:
+      type: object
+      description: |
+        Los campos de pasajero de `CustomerProfileRequest` (MS.G.Customers), SIN `defaultAssistance` (dato de salud que la app
+        no maneja). Mismos nombres que `PassengerItem`: la app copia el perfil al primer pasajero solo si el cliente lo pide.
+      required: [firstName, lastName, documentType, documentNumber, nationality, birthDate, gender, contact]
+      additionalProperties: false
+      properties:
+        firstName:
+          type: string
+          minLength: 1
+          maxLength: 60
+        lastName:
+          type: string
+          minLength: 1
+          maxLength: 60
+        documentType:
+          $ref: './vuelos-openapi-v2.yaml#/components/schemas/DocumentType'
+        documentNumber:
+          type: string
+          minLength: 5
+          maxLength: 20
+        nationality:
+          type: string
+          pattern: '^[A-Z]{2}$'
+        documentExpiryDate:
+          type: string
+          format: date
+        birthDate:
+          type: string
+          format: date
+        gender:
+          $ref: './vuelos-openapi-v2.yaml#/components/schemas/Gender'
+        contact:
+          type: object
+          additionalProperties: false
+          required: [email, phone]
+          properties:
+            email:
+              type: string
+              format: email
+              maxLength: 254
+            phone:
+              type: string
+              pattern: '^\+[1-9][0-9]{7,14}$'
+
+    Perfil:
+      type: object
+      description: El perfil guardado (`PerfilRequest` + `actualizado`).
+      required: [firstName, lastName, documentType, documentNumber, nationality, birthDate, gender, contact, actualizado]
+      additionalProperties: false
+      properties:
+        firstName:
+          type: string
+        lastName:
+          type: string
+        documentType:
+          $ref: './vuelos-openapi-v2.yaml#/components/schemas/DocumentType'
+        documentNumber:
+          type: string
+        nationality:
+          type: string
+        documentExpiryDate:
+          type: string
+          format: date
+        birthDate:
+          type: string
+          format: date
+        gender:
+          $ref: './vuelos-openapi-v2.yaml#/components/schemas/Gender'
+        contact:
+          type: object
+          additionalProperties: false
+          required: [email, phone]
+          properties:
+            email:
+              type: string
+            phone:
+              type: string
+        actualizado:
+          type: string
+          format: date-time
 
     Cotizacion:
       type: object

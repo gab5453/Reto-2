@@ -1,5 +1,6 @@
+import { BottomTabBarHeightContext } from '@react-navigation/bottom-tabs';
 import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useContext, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, type TextInputProps, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Path, Stop } from 'react-native-svg';
@@ -50,12 +51,36 @@ export const Marca = () => (
 
 /**
  * Espacio inferior de las pantallas con scroll: Android 15+ dibuja la app detrás de la barra de navegación del sistema
- * (edge-to-edge). Sin esto, el último botón (p. ej. «Pagar») queda tapado por los botones del teléfono.
+ * (edge-to-edge). Sin esto, el último botón queda tapado por los botones del teléfono. Dentro de las pestañas, la barra de
+ * pestañas ya reserva ese espacio.
  */
-export function useRellenoInferior() {
+export function useRellenoInferior(extra = 24) {
   const { bottom } = useSafeAreaInsets();
-  return { paddingBottom: bottom + 24 };
+  const enPestanas = useContext(BottomTabBarHeightContext) !== undefined;
+  return { paddingBottom: (enPestanas ? 0 : bottom) + extra };
 }
+
+/**
+ * Pie FIJO con la acción principal («Continuar», «Pagar»): siempre visible, sin tener que bajar hasta el final (guía de
+ * vuelos: «la acción principal fija abajo»). Respeta la barra del sistema o la de pestañas.
+ */
+export function PieFijo({ children }: { children: ReactNode }) {
+  const relleno = useRellenoInferior(12);
+  return <View style={[estilos.pie, relleno]}>{children}</View>;
+}
+
+// ------------------------------------------------------------------------------------------- íconos de las pestañas (SVG)
+const icono = (d: string) =>
+  function Icono({ color, size }: { color: string; size: number }) {
+    return (
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+        <Path d={d} />
+      </Svg>
+    );
+  };
+export const IconoInicio = icono('M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z');
+export const IconoReservas = icono('M4 7h16v3a2 2 0 0 0 0 4v3H4v-3a2 2 0 0 0 0-4zM9 7v10');
+export const IconoCuenta = icono('M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.6-6 8-6s8 2 8 6');
 
 export function Boton({ titulo, onPress, cargando = false, deshabilitado = false, secundario = false, peligro = false }: {
   titulo: string;
@@ -191,10 +216,12 @@ export const estilos = StyleSheet.create({
   texto: { fontSize: 15, color: COLOR.texto },
   suave: { fontSize: 13, color: COLOR.suave },
   fila: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  entre: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  boton: { minHeight: 48, borderRadius: 10, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
+  // Si no cabe (pantalla de 360 px o letra grande del sistema), el segundo elemento pasa a la línea de abajo en vez de cortarse.
+  entre: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', columnGap: 8, rowGap: 2 },
+  pie: { backgroundColor: COLOR.tarjeta, borderTopWidth: 1, borderColor: COLOR.borde, paddingHorizontal: 16, paddingTop: 12, gap: 8 },
+  boton: { minHeight: 48, borderRadius: 10, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, paddingVertical: 10 },
   botonSecundario: { borderWidth: 1, borderColor: COLOR.primario },
-  botonTexto: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  botonTexto: { color: '#fff', fontSize: 16, fontWeight: '600', textAlign: 'center' },
   campo: { gap: 4 },
   etiqueta: { fontSize: 13, color: COLOR.suave },
   input: { borderWidth: 1, borderColor: COLOR.borde, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16, backgroundColor: COLOR.tarjeta, color: COLOR.texto },

@@ -35,7 +35,7 @@ import { MsClient } from './ms-client.js';
  * 6. publica SOLO lo que declara el schema de la respuesta, y todo error como ProblemDetails v2 con su `code`.
  * `X-Correlation-Id` va en TODA respuesta (lo pone `configureService`). Nunca habla con el ESB ni con un MS.G.
  */
-export const SERVICE = { name: 'bff-movil', version: '1.0.0' };
+export const SERVICE = { name: 'bff-movil', version: '1.1.0' };
 export const MOVIL_CONTRACT = 'bff-movil.openapi.yaml';
 /** Ruta pública (también la interna: el gateway la reenvía sin cambiarla). */
 export const MOVIL_PREFIX = '/api/bff/movil';

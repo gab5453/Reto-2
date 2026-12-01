@@ -3,7 +3,7 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
 import { conAsiento, formatoDinero } from '../lib/reglas';
 import type { PropsDe } from '../navigation/AppNavigator';
 import type { Tarifa } from '../types';
-import { Aviso, Boton, COLOR, estilos, Tarjeta, useRellenoInferior } from '../ui/componentes';
+import { Aviso, Boton, COLOR, estilos, PieFijo, Tarjeta, useRellenoInferior } from '../ui/componentes';
 import { TramoResumen } from './ResultadosScreen';
 
 const CABINAS: Record<string, string> = { ECONOMY: 'Económica', PREMIUM_ECONOMY: 'Premium', BUSINESS: 'Ejecutiva', FIRST: 'Primera' };
@@ -28,6 +28,7 @@ export default function DetalleScreen({ route, navigation }: PropsDe<'Detalle'>)
   const sinCupos = elegidas.some((t) => !t || t.cupos < asientos);
 
   return (
+    <View style={estilos.pantalla}>
     <ScrollView style={estilos.pantalla} contentContainerStyle={[estilos.contenido, relleno]}>
       {oferta.itinerarios.map((it, i) => (
         <Tarjeta key={it.itineraryId || i}>
@@ -58,14 +59,15 @@ export default function DetalleScreen({ route, navigation }: PropsDe<'Detalle'>)
           </View>
         </Tarjeta>
       ))}
-      <Tarjeta>
-        <View style={estilos.entre}>
-          <Text style={estilos.texto}>Total estimado</Text>
-          <Text style={[estilos.titulo, { color: COLOR.primario }]}>{formatoDinero(total)}</Text>
-        </View>
-        <Text style={estilos.suave}>El precio final se congela al retener la oferta en el siguiente paso.</Text>
-      </Tarjeta>
+      <Text style={estilos.suave}>El precio final se congela al retener la oferta en el siguiente paso.</Text>
+    </ScrollView>
+    {/* La acción principal fija abajo, con el total a la vista (guía de vuelos). */}
+    <PieFijo>
       {sinCupos ? <Aviso texto="Elige una tarifa con cupos suficientes para todos los pasajeros." /> : null}
+      <View style={estilos.entre}>
+        <Text style={estilos.texto}>Total estimado</Text>
+        <Text style={[estilos.titulo, { color: COLOR.primario }]}>{formatoDinero(total)}</Text>
+      </View>
       <Boton
         titulo="Continuar"
         deshabilitado={sinCupos}
@@ -77,6 +79,7 @@ export default function DetalleScreen({ route, navigation }: PropsDe<'Detalle'>)
           })
         }
       />
-    </ScrollView>
+    </PieFijo>
+    </View>
   );
 }

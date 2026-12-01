@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Fecha | 29/11/2026 |
-| Estado | **Terminado (29/11)**: APP-0 a APP-5 ✅; APK probado en un celular real; commit `a6b6199` (§6) |
+| Estado | **Terminado (29/11)**: APP-0 a APP-5 ✅; APK probado en un celular real; commit `a6b6199` (§6). **Mejoras (01/12, §7):** M1 ✅ y M2 ✅ (BFF Móvil 1.1.0, falta desplegar); sigue M3 |
 | Guía | `GUIA_MIGRACION_REACT_NATIVE_SOCIOS_RDA3.md` (Expo + TypeScript; socio de **Vuelos**, §7) |
 | Qué es | Una app **solo para el cliente**: lo esencial de la parte de clientes de la web, resumido para gastar pocos recursos en teléfonos de gama baja. Consume **solo** el BFF Móvil (`/api/bff/movil`, `contract/bff-movil.openapi.yaml`) y la Payment API para la tarjeta |
 | Qué NO cambia | **Nada fuera de `mobile_react_native/`** (regla de oro de la guía, §1): ni el backend, ni los contratos, ni Compose, ni la CI. Los 4 BFF ya están desplegados (`PLAN/PLAN_RETO3_BFF.md`) |
@@ -146,3 +146,26 @@ celular real.
 
 **Pendiente menor:** desde el 10/12 actualizar `expo` a 58.1.x y `expo-crypto` a 58.0.9 (hoy tienen menos de 2 semanas) para que
 `npx expo install --check` quede limpio.
+
+---
+
+## 7. Mejoras (01/12): guía de vuelos de Booking y pedidos del responsable
+
+**Origen:** Booking envió `guia-reto3-app-movil-vuelos.md` (la escribió el equipo que hizo la app de Booking en Flutter, sobre
+`booking-core-api` y Supabase). Se comparó con la app: lo de Supabase, `booking-core-api/api/v1` y `seat-locks` es de SU app (el
+contrato v2 del grupo no tiene `seat-locks`); el resto aplica y casi todo ya se cumplía. El responsable pidió además un botón para
+cerrar sesión (varias personas pueden comprar desde el mismo teléfono).
+
+**Decisiones (01/12):**
+- **APP-D5, barra inferior:** solo **Inicio · Reservas · Cuenta**. La guía de vuelos la recomienda; la guía oficial RDA3 §1.1
+  prohíbe pestañas y secciones inventadas. El responsable eligió la barra con tres pestañas que existen de verdad (sin «Facturas»).
+  Se desvía de la guía oficial a conciencia.
+- **APP-D6, asientos, boleto y perfil:** se agregan. Cambia **solo el BFF Móvil** (contrato 1.1.0): todo ya existía en los MS de
+  respuesta (la web lo usa). No cambian los MS de respuesta, el ESB, los MS.G, las bases ni el contrato v2. El **gateway** no cambia
+  su código, pero se **redespliega**: su imagen lleva una copia del contrato móvil y con ella arma la tabla de rutas al arrancar.
+
+| Fase | Qué | Estado |
+|---|---|---|
+| **M1** (app) | Pestañas Inicio · Reservas · Cuenta; **cerrar sesión** con confirmación (Cuenta); «Continuar» y «Pagar» **fijos abajo**; **código de soporte** (`correlation_id`) en cada error; «cancelada» solo si el servidor responde `CANCELLED`; el sondeo de Mis reservas ya no pierde las páginas de «Ver más»; el pago reutiliza su intento (token y clave) si se reintenta con la misma tarjeta; filas que pasan a dos líneas con letra grande; margen real de la barra de estado. Prueba nueva `lockfile.test.mjs` (el `npm install` de Windows volvió a quitar `@emnapi/*` del lock) | ✅ 28 pruebas |
+| **M2** (BFF Móvil 1.1.0) | `tramos` con `segmentId` en cada itinerario; `GET /ofertas/{offerId}/asientos` (solo la cabina pedida); `boletos` en el voucher; `GET` y `PUT /perfil` sin la asistencia médica. **Hallazgo:** MS.G.Customers reemplaza el perfil completo: el BFF lee el actual y conserva la asistencia guardada en la web; si no puede leerlo (no es 404), no guarda | ✅ 45 pruebas del BFF, 1 650 en la suite |
+| **M3** (app) | Perfil opcional en Cuenta; «Viajo yo: usar mi perfil» (apagado por defecto: quien compra no siempre viaja); elegir asiento opcional; número de boleto en el voucher | Pendiente (tras desplegar M2) |

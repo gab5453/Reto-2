@@ -56,7 +56,8 @@ El `.env` no viaja a la nube de EAS (está en `.gitignore`): por eso la clave p�
 
 **Si cambian las dependencias:** EAS instala con `npm ci` en Linux con Node 22 (npm 10). Un `package-lock.json` generado en
 Windows puede omitir dependencias opcionales de otras plataformas y el build falla en «Install dependencies» con
-`Missing: … from lock file` (pasó el 29/11 con `@emnapi/*`, que trae `vitest`). Se completa el lock con el mismo npm de EAS:
+`Missing: … from lock file` (pasó el 29/11 y otra vez el 01/12 con `@emnapi/*`, que trae `vitest`). `lockfile.test.mjs` lo
+detecta (`npm test` falla antes de compilar). Se completa el lock con el mismo npm de EAS:
 
 ```bash
 docker run --rm -v "<ruta de mobile_react_native>:/app" -w /app node:22.23.5 npm install --package-lock-only --before=<hoy menos 14 días>

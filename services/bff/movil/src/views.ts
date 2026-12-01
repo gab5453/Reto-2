@@ -63,6 +63,8 @@ function itinerario(option: Any, pasajeros: Pasajeros): Any {
     escalas: option['stopsCount'] ?? Math.max(0, segments.length - 1),
     duracionMinutos: option['totalDurationMinutes'],
     vuelos: segments.map((segment) => segment['flightNumber']),
+    // 1.1.0: el segmentId de cada vuelo, para pedir el mapa de asientos y enviar `assignedSeats` al reservar.
+    tramos: segments.map((segment) => ({ segmentId: segment['segmentId'], vuelo: segment['flightNumber'] })),
     tarifas: ((option['pricingOptions'] as Any[] | undefined) ?? [])
       .filter((pricing) => Number(pricing['availableSeats']) > 0)
       .map((pricing) => ({
@@ -150,6 +152,8 @@ export function voucher(detail: Any, passes: Any[]): Any {
     estado: detail['status'],
     tramos: segments.map((segment) => ({ segmentId: segment['segmentId'], vuelo: segment['flightNumber'], salida: extremo(segment['departure']), llegada: extremo(segment['arrival']) })),
     pasajeros: ((detail['passengers'] as Any[] | undefined) ?? []).map((p) => ({ passengerId: p['passengerId'], nombre: `${p['firstName'] ?? ''} ${p['lastName'] ?? ''}`.trim() })),
+    // 1.1.0: el boleto electrónico de cada pasajero (`null` mientras se emite).
+    boletos: ((detail['tickets'] as Any[] | undefined) ?? []).map((t) => ({ passengerId: t['passengerId'], numero: t['eTicketNumber'] ?? null, estado: t['status'] })),
     pases: passes.map((pass) => ({
       passengerId: pass['passengerId'],
       segmentId: pass['segmentId'],
@@ -161,6 +165,46 @@ export function voucher(detail: Any, passes: Any[]): Any {
     })),
   };
 }
+
+// ------------------------------------------------------------------------------------------------- asientos (1.1.0)
+
+/**
+ * Mapa de asientos compacto: solo la cabina pedida (la de la tarifa: el backend no acepta un asiento de otra cabina), y de
+ * cada asiento su número, si está libre y sus características (solo si tiene).
+ */
+export function mapaAsientos(seatMap: Any, cabina?: string): Any {
+  const cabinas = ((seatMap['cabins'] as Any[] | undefined) ?? []).filter((c) => !cabina || c['cabinClass'] === cabina);
+  return {
+    segmentId: seatMap['segmentId'],
+    cabinas: cabinas.map((c) => ({
+      cabina: c['cabinClass'],
+      filas: ((c['rows'] as Any[] | undefined) ?? []).map((r) => ({
+        fila: r['rowNumber'],
+        asientos: ((r['seats'] as Any[] | undefined) ?? []).map((s) => {
+          const caracteristicas = (s['characteristics'] as string[] | undefined) ?? [];
+          return { numero: s['seatNumber'], disponible: s['isAvailable'] ?? s['status'] === 'AVAILABLE', ...(caracteristicas.length ? { caracteristicas } : {}) };
+        }),
+      })),
+    })),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------- perfil (1.1.0)
+
+/** Perfil para la app: los campos de pasajero, SIN la asistencia médica (dato de salud que la app no maneja). */
+export function perfil(profile: Any): Any {
+  const { defaultAssistance: _salud, updatedAt, ...datos } = profile;
+  return { ...datos, actualizado: updatedAt };
+}
+
+/**
+ * MS.G.Customers REEMPLAZA el perfil completo: se conserva la asistencia predeterminada que el cliente guardó en la web (la
+ * app no la envía). Unir datos de dos llamadas, no una regla de negocio.
+ */
+export const perfilParaGuardar = (enviado: Any, actual: Any | undefined): Any => ({
+  ...enviado,
+  ...(actual?.['defaultAssistance'] ? { defaultAssistance: actual['defaultAssistance'] } : {}),
+});
 
 // ----------------------------------------------------------------------------------------------------------- postventa
 

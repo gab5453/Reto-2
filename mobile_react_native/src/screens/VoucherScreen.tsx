@@ -84,7 +84,9 @@ export default function VoucherScreen({ route }: PropsDe<'Voucher'>) {
       // Refresco inmediato (§6.C): se pinta el estado que devolvió el servidor y luego se recarga lo que quedó registrado.
       setVoucher((v) => (v ? { ...v, estado: resultado.estado } : v));
       setCotizacion(null);
-      setAviso(resultado.reembolso ? `Reserva cancelada. Reembolso: ${formatoDinero(resultado.reembolso)}.` : 'Reserva cancelada.');
+      // Solo se dice «cancelada» si el servidor lo confirma (guía de vuelos); si sigue en curso, se dice así y se vuelve a consultar.
+      const reembolso = resultado.reembolso ? ` Reembolso: ${formatoDinero(resultado.reembolso)}.` : '';
+      setAviso(resultado.estado === 'CANCELLED' ? `Reserva cancelada.${reembolso}` : `La cancelación está en curso; te mostraremos el estado final aquí.${reembolso}`);
       // Mis reservas se recarga sola al volver a ella (y descarta cualquier sondeo que haya salido antes, `epoch`).
       await cargar();
     } catch (e) {

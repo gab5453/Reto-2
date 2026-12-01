@@ -81,6 +81,17 @@ describe('gateway → BFF Móvil (/api/bff/movil/*)', () => {
     expect(allCalls()).toHaveLength(0);
   });
 
+  it('★ 1.1.0: las rutas nuevas (asientos y perfil) salen del contrato: el gateway las deja pasar sin cambiar su código', async () => {
+    fakes['MS.Vuelos'].on('GET', '/api/v2/vuelos/offers/OFF-1/seatmap', { body: { segmentId: 'S1', cabins: [] } });
+    const asientos = await http().get('/api/bff/movil/ofertas/OFF-1/asientos?segmentId=S1').set('Authorization', tokens.customer()).expect(200);
+    expect(asientos.body).toEqual({ segmentId: 'S1', cabinas: [] });
+    // PUT /perfil existe en la tabla de la puerta (sin token: 401 del gateway, no 404 ni 405).
+    const bff = reachedBff();
+    await http().put('/api/bff/movil/perfil').send({}).expect(401);
+    expect(bff).not.toHaveBeenCalled();
+    bff.mockRestore();
+  });
+
   it('el rol lo decide el BFF: un token de ADMIN pasa la puerta y bff-movil responde 403 con su mensaje', async () => {
     const bff = reachedBff();
     const response = await http().get('/api/bff/movil/mis-reservas').set('Authorization', tokens.admin()).expect(403);

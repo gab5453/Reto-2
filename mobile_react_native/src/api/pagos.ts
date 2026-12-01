@@ -56,20 +56,39 @@ export interface Autorizacion {
 }
 
 /**
- * Tokeniza la tarjeta y autoriza el monto exacto del hold. Cada intento usa un token nuevo, así que también una
- * `Idempotency-Key` nueva (con la misma clave y otro token la pasarela respondería 409).
+ * Un intento de pago: la MISMA tarjeta y el mismo monto. Guarda el token de la tarjeta y la `Idempotency-Key` para que un
+ * reintento (p. ej. se cortó la red justo al autorizar) repita la misma autorización en la pasarela en vez de crear otra
+ * (guía de vuelos: «una sola Idempotency-Key por compra»). Si el cliente cambia la tarjeta o el monto, empieza otro intento:
+ * con la misma clave y otro token la pasarela respondería 409.
  */
-export async function autorizarPago(tarjeta: Tarjeta, monto: { moneda: string; total: number }, descripcion: string): Promise<Autorizacion> {
-  const metodo: unknown = (
-    await pasarela.post('/payment-methods', { holderName: tarjeta.titular, number: tarjeta.numero, expMonth: tarjeta.mes, expYear: tarjeta.anio, cvv: tarjeta.cvv })
-  ).data;
-  const token = esObjeto(metodo) ? primerTexto(metodo, ['token']) : null;
-  if (!token) throw new Error('La pasarela no devolvió el token de la tarjeta.');
+export interface IntentoPago {
+  huella: string;
+  clave: string;
+  token: string | null;
+}
+
+const huellaDe = (t: Tarjeta, monto: { moneda: string; total: number }) => [t.titular.trim(), t.numero, t.mes, t.anio, t.cvv, monto.moneda, monto.total.toFixed(2)].join('|');
+
+/** El intento vigente si la tarjeta y el monto no cambiaron; si no, uno nuevo. Nunca guarda la tarjeta: solo su huella en memoria. */
+export function intentoPara(anterior: IntentoPago | null, tarjeta: Tarjeta, monto: { moneda: string; total: number }): IntentoPago {
+  const huella = huellaDe(tarjeta, monto);
+  return anterior && anterior.huella === huella ? anterior : { huella, clave: Crypto.randomUUID(), token: null };
+}
+
+/** Tokeniza la tarjeta (una vez por intento) y autoriza el monto exacto del hold con la clave del intento. */
+export async function autorizarPago(tarjeta: Tarjeta, monto: { moneda: string; total: number }, descripcion: string, intento: IntentoPago): Promise<Autorizacion> {
+  if (!intento.token) {
+    const metodo: unknown = (
+      await pasarela.post('/payment-methods', { holderName: tarjeta.titular, number: tarjeta.numero, expMonth: tarjeta.mes, expYear: tarjeta.anio, cvv: tarjeta.cvv })
+    ).data;
+    intento.token = esObjeto(metodo) ? primerTexto(metodo, ['token']) : null;
+    if (!intento.token) throw new Error('La pasarela no devolvió el token de la tarjeta.');
+  }
   const pago: unknown = (
     await pasarela.post(
       '/payments',
-      { paymentMethodToken: token, amount: { currency: monto.moneda, total: monto.total.toFixed(2) }, description: descripcion.slice(0, 120) },
-      { timeout: TIMEOUT_ESCRITURA, headers: { 'Idempotency-Key': Crypto.randomUUID() } },
+      { paymentMethodToken: intento.token, amount: { currency: monto.moneda, total: monto.total.toFixed(2) }, description: descripcion.slice(0, 120) },
+      { timeout: TIMEOUT_ESCRITURA, headers: { 'Idempotency-Key': intento.clave } },
     )
   ).data;
   const raw = esObjeto(pago) ? pago : {};

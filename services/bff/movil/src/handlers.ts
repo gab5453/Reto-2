@@ -18,6 +18,9 @@ import {
   sesion,
   voucher,
   webBookingRequest,
+  mapaAsientos,
+  perfil,
+  perfilParaGuardar,
 } from './views.js';
 
 /** Lo que recibe cada handler: la entrada ya validada contra `bff-movil.openapi.yaml` y el cliente a los MS del usuario. */
@@ -188,6 +191,29 @@ export const HANDLERS: Record<string, Handler> = {
   },
 
   // --------------------------------------------------------------------------------------------------------- postventa
+  // ---------------------------------------------------------------------------------------------- asientos (1.1.0)
+  /** Elegir asiento es opcional: el asiento va en `assignedSeats` de `POST /reservas` y la saga lo valida antes de cobrar. */
+  obtenerAsientos: async ({ params, query, ms }) => {
+    const seatMap = (await ms.call('MS.Vuelos', 'GET', `/vuelos/offers/${id(params['offerId'])}/seatmap`, { query: { segmentId: query['segmentId'] } })).body;
+    return { status: 200, body: mapaAsientos(seatMap, query['cabina']) };
+  },
+
+  // ------------------------------------------------------------------------------------------------ perfil (1.1.0)
+  obtenerPerfil: async ({ ms }) => ({ status: 200, body: perfil((await ms.call('MS.Clientes', 'GET', '/ecoairlines/customers/me')).body) }),
+
+  guardarPerfil: async ({ body, ms }) => {
+    // Solo un 404 significa «todavía no tiene perfil». Cualquier otro error detiene el guardado: si siguiera, el PUT borraría
+    // la asistencia predeterminada que el cliente guardó en la web.
+    let actual: Any | undefined;
+    try {
+      actual = (await ms.call('MS.Clientes', 'GET', '/ecoairlines/customers/me')).body;
+    } catch (error) {
+      if (!(error instanceof ProblemDetailsException && error.problem.status === 404)) throw error;
+    }
+    const guardado = (await ms.call('MS.Clientes', 'PUT', '/ecoairlines/customers/me', { body: perfilParaGuardar(body, actual) })).body;
+    return { status: 200, body: perfil(guardado) };
+  },
+
   cotizarCancelacion: async ({ params, ms }) => ({ status: 200, body: cotizacion((await ms.call('MS.Postventa', 'GET', `/vuelos/bookings/${id(params['bookingId'])}/cancellation-quote`)).body) }),
 
   /** La app solo cancela por pedido del cliente: el BFF fija `reasonCode = CUSTOMER_REQUEST` (los otros son de Booking y las sagas). */

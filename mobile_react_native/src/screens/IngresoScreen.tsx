@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { mensajeDeError } from '../api/client';
 import { useSesion } from '../auth/SesionContext';
 import { Aviso, Boton, Campo, COLOR, estilos, LogoHoja, Opciones, useRellenoInferior } from '../ui/componentes';
@@ -10,6 +11,8 @@ type Modo = 'ingresar' | 'registrarse';
 export default function IngresoScreen() {
   const { ingresar, crearCuenta, motivo } = useSesion();
   const relleno = useRellenoInferior();
+  // Sin cabecera: el contenido empieza bajo la barra de estado real del teléfono (hora, batería), no a un margen fijo.
+  const { top } = useSafeAreaInsets();
   const [modo, setModo] = useState<Modo>('ingresar');
   const [nombre, setNombre] = useState('');
   const [email, setEmail] = useState('');
@@ -35,7 +38,7 @@ export default function IngresoScreen() {
 
   return (
     <KeyboardAvoidingView style={estilos.pantalla} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView contentContainerStyle={[estilos.contenido, { paddingTop: 48 }, relleno]} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[estilos.contenido, { paddingTop: top + 32 }, relleno]} keyboardShouldPersistTaps="handled">
         <View style={{ alignItems: 'center', gap: 6, marginBottom: 12 }}>
           <LogoHoja size={88} />
           <Text style={[estilos.titulo, { fontSize: 30, color: COLOR.primarioOscuro }]}>EcoAirlines</Text>

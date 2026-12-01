@@ -23,9 +23,9 @@ const local = (ref: string): Json => ref.slice(2).split('/').reduce((node: Json,
 const paramNames = (op: Json) => (op['parameters'] as Json[]).map((p) => (p['$ref'] ? local(p['$ref'] as string) : p)['name'] as string);
 
 describe('contrato del BFF Móvil (bff-movil.openapi.yaml)', () => {
-  it('★ tiene las 11 operaciones previstas en el plan', () => {
+  it('★ tiene las 14 operaciones previstas en el plan (11 de BFF-0 + asientos y perfil de la 1.1.0)', () => {
     expect(operations.map(({ op }) => op['operationId']).sort()).toEqual(
-      ['buscarVuelos', 'cancelarReserva', 'cotizarCancelacion', 'crearReserva', 'hacerCheckIn', 'iniciarSesion', 'listarAeropuertos', 'listarMisReservas', 'obtenerVoucher', 'registrarse', 'retenerOferta'],
+      ['buscarVuelos', 'cancelarReserva', 'cotizarCancelacion', 'crearReserva', 'guardarPerfil', 'hacerCheckIn', 'iniciarSesion', 'listarAeropuertos', 'listarMisReservas', 'obtenerAsientos', 'obtenerPerfil', 'obtenerVoucher', 'registrarse', 'retenerOferta'],
     );
   });
 

@@ -167,3 +167,38 @@ export const CANCELLED = {
 
 /** Un ProblemDetails como el que devuelve un MS de respuesta. */
 export const msProblem = (status: number, code: string, title: string, extra: Any = {}) => ({ type: 'about:blank', title, status, code, instance: '/api/v2/x', correlation_id: 'corr-ms', timestamp: '2026-11-29T00:00:00.000Z', ...extra });
+
+/** `SeatMapResponse` de MS.Vuelos (1.1.0): dos cabinas, una fila con un asiento libre de ventana y uno ocupado. */
+export const SEAT_MAP = {
+  segmentId: 'SEG-EA100',
+  cabins: [
+    {
+      cabinClass: 'ECONOMY',
+      rows: [
+        {
+          rowNumber: 14,
+          seats: [
+            { seatNumber: '14A', isAvailable: true, status: 'AVAILABLE', characteristics: ['WINDOW'] },
+            { seatNumber: '14B', isAvailable: false, status: 'BOOKED', characteristics: [] },
+          ],
+        },
+      ],
+    },
+    { cabinClass: 'BUSINESS', rows: [{ rowNumber: 2, seats: [{ seatNumber: '2A', isAvailable: true, status: 'AVAILABLE', characteristics: ['WINDOW', 'EXTRA_LEGROOM'] }] }] },
+  ],
+};
+
+/** `CustomerProfile` de MS.Clientes, con la asistencia predeterminada que el cliente guardó en la web (dato de salud). */
+export const PROFILE = {
+  firstName: 'Ana',
+  lastName: 'Paz',
+  documentType: 'PASSPORT',
+  documentNumber: 'E2EM1234567',
+  nationality: 'EC',
+  documentExpiryDate: '2031-05-31',
+  birthDate: '1995-03-14',
+  gender: 'F',
+  contact: { email: 'ana.paz@ecoairlines.test', phone: '+593987654321' },
+  defaultAssistance: { type: 'WHEELCHAIR', needsCompanion: true, notes: 'Silla de ruedas hasta la puerta' },
+  updatedAt: '2026-11-30T15:00:00Z',
+};

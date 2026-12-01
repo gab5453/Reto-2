@@ -1,9 +1,8 @@
 import { useFocusEffect } from '@react-navigation/native';
-import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { FlatList, Pressable, RefreshControl, Text, View } from 'react-native';
+import { memo, useCallback, useRef, useState } from 'react';
+import { FlatList, RefreshControl, Text, View } from 'react-native';
 import { mensajeDeError } from '../api/client';
 import { listarMisReservas } from '../api/movil';
-import { useSesion } from '../auth/SesionContext';
 import { SONDEO_MS } from '../config';
 import { badgeVuelo, formatoDinero, formatoFecha, formatoHora, textoEstadoReserva } from '../lib/reglas';
 import type { PropsDe } from '../navigation/AppNavigator';
@@ -16,7 +15,7 @@ import { Boton, Cargando, COLOR, EstadoLista, estilos, Tarjeta, useRellenoInferi
  * que salió ANTES de una acción (cancelar, refrescar): así un GET lento no repinta CONFIRMED sobre una reserva cancelada.
  */
 export default function MisReservasScreen({ navigation }: PropsDe<'MisReservas'>) {
-  const { salir } = useSesion();
+
   const relleno = useRellenoInferior();
   const [reservas, setReservas] = useState<ReservaResumen[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -27,15 +26,8 @@ export default function MisReservasScreen({ navigation }: PropsDe<'MisReservas'>
   const epoch = useRef(0);
   const enCurso = useRef(false);
 
-  useLayoutEffect(() => {
-    navigation.setOptions({
-      headerRight: () => (
-        <Pressable accessibilityRole="button" onPress={() => void salir()} hitSlop={8}>
-          <Text style={{ color: '#fff', fontWeight: '600' }}>Salir</Text>
-        </Pressable>
-      ),
-    });
-  }, [navigation, salir]);
+  // ¿El cliente cargó más páginas con «Ver más»? Entonces el sondeo actualiza solo la primera y conserva las demás.
+  const paginasExtra = useRef(false);
 
   const cargar = useCallback(async (silencioso = false) => {
     if (silencioso && enCurso.current) return;
@@ -44,8 +36,14 @@ export default function MisReservasScreen({ navigation }: PropsDe<'MisReservas'>
     try {
       const pagina = await listarMisReservas();
       if (miEpoch !== epoch.current) return; // llegó tarde: hubo una acción después
-      setReservas(pagina.reservas);
-      setCursor(pagina.siguienteCursor);
+      if (silencioso && paginasExtra.current) {
+        // Primera página al día + las reservas de las páginas siguientes que ya se veían (el cursor sigue donde estaba).
+        setReservas((prev) => [...pagina.reservas, ...prev.filter((r) => !pagina.reservas.some((p) => p.bookingId === r.bookingId))]);
+      } else {
+        paginasExtra.current = false;
+        setReservas(pagina.reservas);
+        setCursor(pagina.siguienteCursor);
+      }
       setError(null);
     } catch (e) {
       if (!silencioso && miEpoch === epoch.current) setError(mensajeDeError(e));
@@ -80,6 +78,7 @@ export default function MisReservasScreen({ navigation }: PropsDe<'MisReservas'>
       const pagina = await listarMisReservas(cursor);
       setReservas((prev) => [...prev, ...pagina.reservas.filter((r) => !prev.some((p) => p.bookingId === r.bookingId))]);
       setCursor(pagina.siguienteCursor);
+      paginasExtra.current = true;
     } catch (e) {
       setError(mensajeDeError(e));
     } finally {

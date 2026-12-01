@@ -3,12 +3,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, Text, View } from 'react-native';
 import { codigoDeError, mensajeDeError } from '../api/client';
 import { crearReserva, retenerOferta } from '../api/movil';
-import { autorizarPago, type Tarjeta as DatosTarjeta, tarjetasDePrueba } from '../api/pagos';
+import { autorizarPago, type IntentoPago, intentoPara, type Tarjeta as DatosTarjeta, tarjetasDePrueba } from '../api/pagos';
 import { useSesion } from '../auth/SesionContext';
 import { aFechaIso, errorNacimiento, faltantesPasajero, type FechasViaje, formatoDinero, formatoFechaLarga, pasajerosVacios, rangoNacimiento, restarAnios, segundosHasta } from '../lib/reglas';
 import type { PropsDe } from '../navigation/AppNavigator';
 import type { Hold, PasajeroReserva } from '../types';
-import { Aviso, Boton, Campo, CampoFecha, Cargando, estilos, Opciones, Tarjeta, useRellenoInferior } from '../ui/componentes';
+import { Aviso, Boton, Campo, CampoFecha, Cargando, estilos, Opciones, PieFijo, Tarjeta, useRellenoInferior } from '../ui/componentes';
 
 const dia = (iso: string) => new Date(`${iso}T12:00:00`);
 
@@ -34,6 +34,8 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
   const claveHold = useRef(Crypto.randomUUID());
   const claveReserva = useRef(Crypto.randomUUID());
   const referenciaPago = useRef<string | null>(null);
+  // El intento de pago vigente (misma tarjeta y monto): un reintento repite la misma autorización en la pasarela.
+  const intentoPago = useRef<IntentoPago | null>(null);
   const enviando = useRef(false);
 
   const [hold, setHold] = useState<Hold | null>(null);
@@ -97,7 +99,9 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
     setError(null);
     try {
       if (!referenciaPago.current) {
-        const pago = await autorizarPago({ ...tarjeta, numero: tarjeta.numero.replace(/\D/g, '') }, hold.total, `EcoAirlines ${oferta.offerId}`);
+        const datos = { ...tarjeta, numero: tarjeta.numero.replace(/\D/g, '') };
+        intentoPago.current = intentoPara(intentoPago.current, datos, hold.total);
+        const pago = await autorizarPago(datos, hold.total, `EcoAirlines ${oferta.offerId}`, intentoPago.current);
         if (!pago.paymentReference || pago.estado === 'DECLINED') {
           setError(pago.rechazo === 'insufficient_funds' ? 'La tarjeta no tiene fondos suficientes. Prueba con otra.' : 'La tarjeta fue rechazada. Prueba con otra.');
           return;
@@ -219,9 +223,11 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
           <Text style={estilos.suave}>La tarjeta va directo a la pasarela de pagos; EcoAirlines solo recibe la referencia del pago.</Text>
         </Tarjeta>
 
+      </ScrollView>
+      <PieFijo>
         {error ? <Aviso texto={error} /> : null}
         <Boton titulo={`Pagar ${formatoDinero(hold?.total ?? null)} y reservar`} onPress={() => void confirmar()} cargando={procesando} deshabilitado={vencido} />
-      </ScrollView>
+      </PieFijo>
     </KeyboardAvoidingView>
   );
 }
