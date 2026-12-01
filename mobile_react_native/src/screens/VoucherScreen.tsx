@@ -2,7 +2,8 @@ import * as Crypto from 'expo-crypto';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshControl, ScrollView, Text, View } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
-import { mensajeDeError } from '../api/client';
+import { mensajeDeError, operacionRechazada } from '../api/client';
+import { type Intencion, intencionPara } from '../lib/idempotencia';
 import { cancelarReserva, cotizarCancelacion, hacerCheckIn, obtenerVoucher } from '../api/movil';
 import { SONDEO_MS } from '../config';
 import { formatoDinero, formatoFecha, formatoHora, puedeCancelar, puedeHacerCheckIn, segundosHasta, textoEstadoReserva, valorQr } from '../lib/reglas';
@@ -26,9 +27,11 @@ export default function VoucherScreen({ route }: PropsDe<'Voucher'>) {
   const [accion, setAccion] = useState<'checkin' | 'cotizar' | 'cancelar' | null>(null);
   const [cotizacion, setCotizacion] = useState<Cotizacion | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
-  // Una clave por intención (§5.1): si el check-in o la cancelación se reintentan, el backend no repite la operación.
+  // Una clave por intención (§5.1): si el check-in o la cancelación se reintentan, el backend no repite la operación. Si el
+  // servidor la RECHAZA (4xx), no se hizo: el siguiente intento lleva otra clave (si no, el ESB repetiría el mismo error).
   const claveCheckIn = useRef(Crypto.randomUUID());
-  const claveCancelar = useRef(Crypto.randomUUID());
+  // Cancelar: la clave va con la cotización (una cotización nueva es otra intención).
+  const intencionCancelar = useRef<Intencion | null>(null);
 
   const cargar = useCallback(async () => {
     try {
@@ -57,6 +60,7 @@ export default function VoucherScreen({ route }: PropsDe<'Voucher'>) {
       setPase('0');
       setAviso('Check-in hecho: tu pase de abordar está listo.');
     } catch (e) {
+      if (operacionRechazada(e)) claveCheckIn.current = Crypto.randomUUID();
       setAviso(mensajeDeError(e));
     } finally {
       setAccion(null);
@@ -80,7 +84,8 @@ export default function VoucherScreen({ route }: PropsDe<'Voucher'>) {
     if (accion || !cotizacion) return;
     setAccion('cancelar');
     try {
-      const resultado = await cancelarReserva(bookingId, cotizacion.quoteId, 'Cancelada desde la app móvil', claveCancelar.current);
+      intencionCancelar.current = intencionPara(intencionCancelar.current, { bookingId, quoteId: cotizacion.quoteId }, () => Crypto.randomUUID());
+      const resultado = await cancelarReserva(bookingId, cotizacion.quoteId, 'Cancelada desde la app móvil', intencionCancelar.current.clave);
       // Refresco inmediato (§6.C): se pinta el estado que devolvió el servidor y luego se recarga lo que quedó registrado.
       setVoucher((v) => (v ? { ...v, estado: resultado.estado } : v));
       setCotizacion(null);
@@ -90,6 +95,11 @@ export default function VoucherScreen({ route }: PropsDe<'Voucher'>) {
       // Mis reservas se recarga sola al volver a ella (y descarta cualquier sondeo que haya salido antes, `epoch`).
       await cargar();
     } catch (e) {
+      if (operacionRechazada(e)) {
+        intencionCancelar.current = null;
+        // p. ej. la cotización venció (QUOTE_EXPIRED): hay que pedir otra.
+        setCotizacion(null);
+      }
       setAviso(mensajeDeError(e));
     } finally {
       setAccion(null);
@@ -172,11 +182,16 @@ export default function VoucherScreen({ route }: PropsDe<'Voucher'>) {
       ))}
       <Tarjeta>
         <Text style={estilos.subtitulo}>Pasajeros</Text>
-        {voucher.pasajeros.map((p) => (
-          <Text key={p.passengerId} style={estilos.texto}>
-            {p.nombre}
-          </Text>
-        ))}
+        {voucher.pasajeros.map((p) => {
+          // 1.1.0: el boleto electrónico de cada pasajero (se emite al confirmar la reserva).
+          const boleto = voucher.boletos.find((b) => b.passengerId === p.passengerId);
+          return (
+            <View key={p.passengerId} style={{ gap: 2 }}>
+              <Text style={estilos.texto}>{p.nombre}</Text>
+              {boleto ? <Text style={estilos.suave}>{boleto.numero ? `Boleto ${boleto.numero}` : 'Boleto en emisión'} · {textoEstadoBoleto(boleto.estado)}</Text> : null}
+            </View>
+          );
+        })}
       </Tarjeta>
 
       {aviso ? <Aviso texto={aviso} tipo="info" /> : null}
@@ -201,3 +216,6 @@ export default function VoucherScreen({ route }: PropsDe<'Voucher'>) {
     </ScrollView>
   );
 }
+
+const ESTADOS_BOLETO: Record<string, string> = { PENDING: 'pendiente', ISSUING: 'emitiéndose', ISSUED: 'emitido', FAILED: 'falló la emisión', VOIDED: 'anulado', REFUNDED: 'reembolsado' };
+const textoEstadoBoleto = (estado: string) => ESTADOS_BOLETO[estado] ?? estado;

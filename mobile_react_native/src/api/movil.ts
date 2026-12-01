@@ -4,24 +4,28 @@ import {
   type Cancelacion,
   type Cotizacion,
   type Hold,
+  type MapaAsientos,
   type MisReservas,
   normalizarAeropuertos,
   normalizarCancelacion,
   normalizarCotizacion,
   normalizarHold,
+  normalizarMapaAsientos,
   normalizarMisReservas,
   normalizarOfertas,
+  normalizarPerfil,
   normalizarReservaCreada,
   normalizarSesion,
   normalizarVoucher,
   type Oferta,
   type PasajeroReserva,
   type Pasajeros,
+  type Perfil,
   type ReservaCreada,
   type Sesion,
   type Voucher,
 } from '../types';
-import { apiClient } from './client';
+import { apiClient, codigoDeError } from './client';
 
 /**
  * Las 11 operaciones del BFF Móvil (tabla §2.1 de `PLAN/PLAN_RETO3_APP.md`): una función por ruta REAL. Todas lanzan el error
@@ -80,3 +84,22 @@ export const cotizarCancelacion = async (bookingId: string): Promise<Cotizacion>
 
 export const cancelarReserva = async (bookingId: string, quoteId: string, motivo: string | undefined, idempotencyKey: string): Promise<Cancelacion> =>
   normalizarCancelacion((await apiClient.post(`/reservas/${encodeURIComponent(bookingId)}/cancelar`, { quoteId, ...(motivo ? { motivo } : {}) }, escritura(idempotencyKey))).data);
+
+// --------------------------------------------------------------------------------------- asientos y perfil (BFF 1.1.0)
+
+/** Mapa de asientos de un tramo, solo de la cabina de la tarifa elegida (el backend no acepta un asiento de otra cabina). */
+export const obtenerAsientos = async (offerId: string, segmentId: string, cabina: string): Promise<MapaAsientos> =>
+  normalizarMapaAsientos((await apiClient.get(`/ofertas/${encodeURIComponent(offerId)}/asientos`, { params: { segmentId, cabina } })).data);
+
+/** Perfil de viajero, o `null` si el cliente todavía no lo guardó (404: no es un error). */
+export async function obtenerPerfil(): Promise<Perfil | null> {
+  try {
+    return normalizarPerfil((await apiClient.get('/perfil')).data);
+  } catch (e) {
+    if (codigoDeError(e) === 'NOT_FOUND') return null;
+    throw e;
+  }
+}
+
+/** Guarda el perfil (crear o reemplazar). El BFF conserva la asistencia médica que el cliente haya guardado en la web. */
+export const guardarPerfil = async (perfil: Perfil): Promise<Perfil | null> => normalizarPerfil((await apiClient.put('/perfil', perfil)).data);

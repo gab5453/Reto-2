@@ -1,4 +1,4 @@
-import type { Dinero, PasajeroReserva, Pasajeros, Voucher } from '../types';
+import type { Dinero, PasajeroReserva, Pasajeros, Perfil, Voucher } from '../types';
 
 /**
  * Reglas que la app REFLEJA para no ofrecer un botón que va a fallar (guía RDA3 §6). La última palabra la tiene siempre el
@@ -202,6 +202,43 @@ export function faltantesPasajero(p: PasajeroReserva, viaje: FechasViaje, hoy: s
   if (!/^\S+@\S+\.\S+$/.test(p.contact.email)) faltan.push('email');
   if (!/^\+?\d{7,15}$/.test(p.contact.phone.replace(/[\s-]/g, ''))) faltan.push('teléfono');
   return faltan;
+}
+
+/**
+ * Perfil de viajero (opcional): lo que falta o está mal antes de guardar (las mismas reglas que valida MS.G.Customers; el
+ * teléfono en formato internacional `+593…`, como exige su contrato).
+ */
+export function faltantesPerfil(p: Perfil, hoy: string): string[] {
+  const faltan: string[] = [];
+  if (!p.firstName.trim()) faltan.push('nombres');
+  if (!p.lastName.trim()) faltan.push('apellidos');
+  const documento = normalizarDocumento(p.documentNumber);
+  if (!/^[A-Z0-9]{5,20}$/.test(documento)) faltan.push('documento (5 a 20 letras o dígitos)');
+  else if (p.documentType === 'NATIONAL_ID' && p.nationality === 'EC' && !cedulaValida(documento)) faltan.push('cédula (no es una cédula ecuatoriana válida)');
+  if (!/^[A-Z]{2}$/.test(p.nationality)) faltan.push('nacionalidad (2 letras, p. ej. EC)');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(p.birthDate) || p.birthDate > hoy) faltan.push('fecha de nacimiento');
+  if (!/^\S+@\S+\.\S+$/.test(p.contact.email)) faltan.push('email');
+  if (!/^\+[1-9]\d{7,14}$/.test(p.contact.phone.replace(/[\s-]/g, ''))) faltan.push('teléfono (con código de país, p. ej. +593987654321)');
+  return faltan;
+}
+
+/**
+ * «Viajo yo» (opcional): copia el perfil al primer pasajero. Quien compra no siempre viaja: por eso la app no lo hace sola.
+ * El contacto solo se completa si estaba vacío (es el contacto de la RESERVA, puede ser otro).
+ */
+export function pasajeroDesdePerfil(pasajero: PasajeroReserva, perfil: Perfil): PasajeroReserva {
+  return {
+    ...pasajero,
+    firstName: perfil.firstName,
+    lastName: perfil.lastName,
+    documentType: perfil.documentType,
+    documentNumber: perfil.documentNumber,
+    nationality: perfil.nationality,
+    ...(perfil.documentExpiryDate ? { documentExpiryDate: perfil.documentExpiryDate } : {}),
+    birthDate: perfil.birthDate,
+    gender: perfil.gender,
+    contact: { email: pasajero.contact.email || perfil.contact.email, phone: pasajero.contact.phone || perfil.contact.phone },
+  };
 }
 
 // --------------------------------------------------------------------------------------------------------------- formatos

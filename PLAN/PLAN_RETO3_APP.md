@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Fecha | 29/11/2026 |
-| Estado | **Terminado (29/11)**: APP-0 a APP-5 ✅; APK probado en un celular real; commit `a6b6199` (§6). **Mejoras (01/12, §7):** M1 ✅ y M2 ✅ (BFF Móvil 1.1.0, falta desplegar); sigue M3 |
+| Estado | **Terminado (29/11)**: APP-0 a APP-5 ✅; APK probado en un celular real; commit `a6b6199` (§6). **Mejoras (01/12, §7):** M1 ✅, M2 ✅ (BFF Móvil 1.1.0 desplegado con `d6f8e71`) y M3 ✅ (probado en Expo Go); falta el APK nuevo |
 | Guía | `GUIA_MIGRACION_REACT_NATIVE_SOCIOS_RDA3.md` (Expo + TypeScript; socio de **Vuelos**, §7) |
 | Qué es | Una app **solo para el cliente**: lo esencial de la parte de clientes de la web, resumido para gastar pocos recursos en teléfonos de gama baja. Consume **solo** el BFF Móvil (`/api/bff/movil`, `contract/bff-movil.openapi.yaml`) y la Payment API para la tarjeta |
 | Qué NO cambia | **Nada fuera de `mobile_react_native/`** (regla de oro de la guía, §1): ni el backend, ni los contratos, ni Compose, ni la CI. Los 4 BFF ya están desplegados (`PLAN/PLAN_RETO3_BFF.md`) |
@@ -168,4 +168,9 @@ cerrar sesión (varias personas pueden comprar desde el mismo teléfono).
 |---|---|---|
 | **M1** (app) | Pestañas Inicio · Reservas · Cuenta; **cerrar sesión** con confirmación (Cuenta); «Continuar» y «Pagar» **fijos abajo**; **código de soporte** (`correlation_id`) en cada error; «cancelada» solo si el servidor responde `CANCELLED`; el sondeo de Mis reservas ya no pierde las páginas de «Ver más»; el pago reutiliza su intento (token y clave) si se reintenta con la misma tarjeta; filas que pasan a dos líneas con letra grande; margen real de la barra de estado. Prueba nueva `lockfile.test.mjs` (el `npm install` de Windows volvió a quitar `@emnapi/*` del lock) | ✅ 28 pruebas |
 | **M2** (BFF Móvil 1.1.0) | `tramos` con `segmentId` en cada itinerario; `GET /ofertas/{offerId}/asientos` (solo la cabina pedida); `boletos` en el voucher; `GET` y `PUT /perfil` sin la asistencia médica. **Hallazgo:** MS.G.Customers reemplaza el perfil completo: el BFF lee el actual y conserva la asistencia guardada en la web; si no puede leerlo (no es 404), no guarda | ✅ 45 pruebas del BFF, 1 650 en la suite |
-| **M3** (app) | Perfil opcional en Cuenta; «Viajo yo: usar mi perfil» (apagado por defecto: quien compra no siempre viaja); elegir asiento opcional; número de boleto en el voucher | Pendiente (tras desplegar M2) |
+| **M3** (app) | Perfil opcional en Cuenta; «Viajo yo: usar mi perfil» (apagado por defecto: quien compra no siempre viaja); elegir asiento opcional; número de boleto en el voucher. **Hallazgo:** el ESB guarda también las respuestas 4xx bajo la `Idempotency-Key`; si el cliente corregía algo tras un rechazo y reintentaba con la misma clave, recibía `IDEMPOTENCY_KEY_REUSED`. Ahora la clave va por **intención** (`lib/idempotencia.ts`: misma clave solo con el mismo cuerpo) y se renueva tras un rechazo (`operacionRechazada`: 4xx salvo 429 y la petición en curso) en retener, reservar, check-in y cancelar | ✅ 40 pruebas, `tsc`, `expo export`; probado en Expo Go contra la nube |
+
+**Fuera de alcance (01/12):** el **nombre de la cuenta** (el de Identity, en la cabecera de Cuenta) no se puede editar: ningún
+servicio tiene esa operación, tampoco la web. Agregarla tocaría Identity, el ESB, un MS de respuesta y los BFF, fuera de APP-D6.
+No afecta las compras: boletos, pases y reservas usan los datos del **pasajero** (editables o tomados del perfil de viajero, que es
+otro dato y puede tener otro nombre). Lo decidió el responsable.

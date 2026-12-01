@@ -60,6 +60,8 @@ export interface Itinerario {
   escalas: number;
   duracionMinutos: number | null;
   vuelos: string[];
+  /** 1.1.0: cada vuelo con su `segmentId` (mapa de asientos y `assignedSeats`). Vacío con un BFF anterior. */
+  tramos: { segmentId: string; vuelo: string }[];
   /** Solo cabinas con cupos (el BFF ya las filtra; aquí se vuelve a filtrar). */
   tarifas: Tarifa[];
 }
@@ -129,6 +131,8 @@ export interface Voucher {
   estado: EstadoReserva | string;
   tramos: Tramo[];
   pasajeros: { passengerId: string; nombre: string }[];
+  /** 1.1.0: el boleto electrónico de cada pasajero (`numero` null mientras se emite). */
+  boletos: { passengerId: string; numero: string | null; estado: string }[];
   pases: Pase[];
 }
 
@@ -242,6 +246,7 @@ function normalizarItinerario(raw: Json): Itinerario {
     escalas: enteroO(raw['escalas'] ?? raw['stopsCount']),
     duracionMinutos: aNumero(raw['duracionMinutos'] ?? raw['totalDurationMinutes']),
     vuelos,
+    tramos: extraerLista(raw['tramos']).map((t) => ({ segmentId: textoO(t, ['segmentId']), vuelo: textoO(t, ['vuelo', 'flightNumber']) })).filter((t) => t.segmentId),
     tarifas: extraerLista(raw['tarifas']).map(normalizarTarifa).filter((t) => t.cupos > 0),
   };
 }
@@ -310,6 +315,7 @@ export function normalizarVoucher(data: unknown): Voucher {
     estado: textoO(raw, ['estado', 'status']),
     tramos: extraerLista(raw['tramos']).map((t) => ({ segmentId: textoO(t, ['segmentId']), vuelo: textoO(t, ['vuelo', 'flightNumber']), salida: normalizarExtremo(t['salida']), llegada: normalizarExtremo(t['llegada']) })),
     pasajeros: extraerLista(raw['pasajeros']).map((p) => ({ passengerId: textoO(p, ['passengerId']), nombre: textoO(p, ['nombre'], 'Pasajero') })),
+    boletos: extraerLista(raw['boletos']).map((b) => ({ passengerId: textoO(b, ['passengerId']), numero: primerTexto(b, ['numero', 'eTicketNumber']), estado: textoO(b, ['estado', 'status']) })),
     pases: extraerLista(raw['pases'])
       .map((p) => ({
         passengerId: textoO(p, ['passengerId']),
@@ -338,4 +344,67 @@ export function normalizarCotizacion(data: unknown): Cotizacion {
 export function normalizarCancelacion(data: unknown): Cancelacion {
   const raw = esObjeto(data) ? data : {};
   return { bookingId: textoO(raw, ['bookingId']), pnr: textoO(raw, ['pnr']), estado: textoO(raw, ['estado', 'status']), reembolso: normalizarDinero(raw['reembolso']) };
+}
+
+// -------------------------------------------------------------------------------------------- asientos y perfil (1.1.0)
+
+export interface Asiento {
+  numero: string;
+  disponible: boolean;
+  caracteristicas: string[];
+}
+
+export interface MapaAsientos {
+  segmentId: string;
+  filas: { fila: number; asientos: Asiento[] }[];
+}
+
+/** Mapa de asientos de UNA cabina (la app lo pide con `cabina`): las filas de todas las cabinas que lleguen, en orden. */
+export function normalizarMapaAsientos(data: unknown): MapaAsientos {
+  const raw = esObjeto(data) ? data : {};
+  const filas = extraerLista(raw['cabinas']).flatMap((c) =>
+    extraerLista(c['filas']).map((f) => ({
+      fila: enteroO(f['fila']),
+      asientos: extraerLista(f['asientos'])
+        .map((a) => ({
+          numero: textoO(a, ['numero', 'seatNumber']),
+          disponible: a['disponible'] === true,
+          caracteristicas: Array.isArray(a['caracteristicas']) ? a['caracteristicas'].filter((x): x is string => typeof x === 'string') : [],
+        }))
+        .filter((a) => a.numero),
+    })),
+  );
+  return { segmentId: textoO(raw, ['segmentId']), filas: filas.filter((f) => f.asientos.length > 0) };
+}
+
+/** Perfil de viajero (opcional): los campos de pasajero, sin la asistencia médica. */
+export interface Perfil {
+  firstName: string;
+  lastName: string;
+  documentType: 'NATIONAL_ID' | 'PASSPORT';
+  documentNumber: string;
+  nationality: string;
+  documentExpiryDate?: string;
+  birthDate: string;
+  gender: 'M' | 'F' | 'X';
+  contact: { email: string; phone: string };
+}
+
+export function normalizarPerfil(data: unknown): Perfil | null {
+  if (!esObjeto(data)) return null;
+  const contacto = esObjeto(data['contact']) ? data['contact'] : {};
+  const vence = primerTexto(data, ['documentExpiryDate']);
+  const tipo = primerTexto(data, ['documentType']);
+  const genero = primerTexto(data, ['gender']);
+  return {
+    firstName: textoO(data, ['firstName']),
+    lastName: textoO(data, ['lastName']),
+    documentType: tipo === 'PASSPORT' ? 'PASSPORT' : 'NATIONAL_ID',
+    documentNumber: textoO(data, ['documentNumber']),
+    nationality: textoO(data, ['nationality'], 'EC'),
+    ...(vence ? { documentExpiryDate: vence } : {}),
+    birthDate: textoO(data, ['birthDate']),
+    gender: genero === 'M' || genero === 'X' ? genero : 'F',
+    contact: { email: textoO(contacto, ['email']), phone: textoO(contacto, ['phone']) },
+  };
 }

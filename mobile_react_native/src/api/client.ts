@@ -55,6 +55,20 @@ export function problemaDe(e: unknown): Problema | undefined {
 export const codigoDeError = (e: unknown): string | undefined => problemaDe(e)?.code;
 
 /**
+ * ¿El servidor RECHAZÓ la operación (4xx: no se hizo)? Entonces el próximo intento es una intención nueva y lleva otra
+ * `Idempotency-Key`: el ESB guarda también las respuestas 4xx y, con la misma clave, repetiría el mismo error 24 h (o
+ * respondería IDEMPOTENCY_KEY_REUSED si el cuerpo cambió). NO es rechazo, y se conserva la clave: sin respuesta (red o plazo),
+ * un 5xx, un 429 (límite: no llegó a ejecutarse) o el 409 con `Retry-After` de una petición con esa clave que sigue en curso.
+ */
+export function operacionRechazada(e: unknown): boolean {
+  if (!isAxiosError(e) || !e.response) return false;
+  const { status, headers } = e.response;
+  if (status < 400 || status >= 500 || status === 429) return false;
+  const enCurso = status === 409 && problemaDe(e)?.code === 'IDEMPOTENCY_KEY_REUSED' && headers?.['retry-after'] !== undefined;
+  return !enCurso;
+}
+
+/**
  * Código de soporte de un error (guía de vuelos: «muestren el X-Correlation-Id como código de soporte»): con él se encuentra
  * la petición en el panel de monitoreo (Telemetría y Grafana). Es el `correlation_id` del ProblemDetails, la cabecera de la
  * respuesta o, si no hubo respuesta (sin red), el que envió la app.

@@ -3697,3 +3697,17 @@ cierre de puertas −15 min). Para el pasajero que no puede mostrar su pase: el 
   asistencia médica que el backend borraría al reemplazar el perfil).
 - **Verificación:** app 28 pruebas y `tsc`; BFF 45 pruebas (8 nuevas, 2 mutaciones detectadas); gateway 10; suite 1 650 en verde;
   Redocly 0 errores; tipos, ESLint y oxlint sin errores.
+
+### 01/12 — Reto 3, mejora M3: perfil opcional, «Viajo yo», asientos y boleto en la app (`PLAN/PLAN_RETO3_APP.md` §7)
+
+- **Pedido:** terminar las mejoras con lo que trae el BFF Móvil 1.1.0 (APP-D6). El perfil es opcional: quien compra no siempre viaja.
+- **Cómo:** Cuenta con el perfil de viajero (sin asistencia médica) y cerrar sesión; en Confirmación, «Viajo yo» apagado por defecto
+  (copia el perfil al primer pasajero sin pisar el contacto) y «Asientos (opcional)» por tramo (`SelectorAsientos`, solo la cabina
+  comprada; los infantes no llevan asiento; viajan en `assignedSeats` y `SEAT_TAKEN` pide elegir otro); el voucher muestra el boleto
+  de cada pasajero. **Hallazgo:** el ESB guarda las respuestas 4xx bajo la `Idempotency-Key`, así que un reintento corregido con la
+  misma clave fallaba; ahora la clave va por intención y se renueva tras un rechazo (retener, reservar, check-in y cancelar).
+- **Despliegue:** la CI de `72439c3` falló por dos avisos nuevos de `react-router` en la web (SSR; la web es SPA); `d6f8e71` sube a
+  7.18.5 (≥2 semanas). Desplegado `d6f8e71`: el primer intento se detuvo porque `ms-vuelos` tardó en el chequeo de salud con todos
+  los contenedores arrancando a la vez (el gateway quedó sin arrancar); repetir el script lo levantó y el humo pasó.
+- **Fuera de alcance:** el nombre de la cuenta no es editable en ningún canal (no existe la operación); decidido por el responsable.
+- **Verificación:** app 40 pruebas (8 nuevas), `tsc` y `expo export`; prueba en Expo Go contra la nube por el responsable.

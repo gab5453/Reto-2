@@ -1,14 +1,16 @@
 import * as Crypto from 'expo-crypto';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, Text, View } from 'react-native';
-import { codigoDeError, mensajeDeError } from '../api/client';
-import { crearReserva, retenerOferta } from '../api/movil';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Switch, Text, View } from 'react-native';
+import { codigoDeError, mensajeDeError, operacionRechazada } from '../api/client';
+import { crearReserva, obtenerPerfil, retenerOferta } from '../api/movil';
 import { autorizarPago, type IntentoPago, intentoPara, type Tarjeta as DatosTarjeta, tarjetasDePrueba } from '../api/pagos';
 import { useSesion } from '../auth/SesionContext';
-import { aFechaIso, errorNacimiento, faltantesPasajero, type FechasViaje, formatoDinero, formatoFechaLarga, pasajerosVacios, rangoNacimiento, restarAnios, segundosHasta } from '../lib/reglas';
+import { type Intencion, intencionPara } from '../lib/idempotencia';
+import { aFechaIso, errorNacimiento, faltantesPasajero, type FechasViaje, formatoDinero, formatoFechaLarga, pasajeroDesdePerfil, pasajerosVacios, rangoNacimiento, restarAnios, segundosHasta } from '../lib/reglas';
 import type { PropsDe } from '../navigation/AppNavigator';
-import type { Hold, PasajeroReserva } from '../types';
-import { Aviso, Boton, Campo, CampoFecha, Cargando, estilos, Opciones, PieFijo, Tarjeta, useRellenoInferior } from '../ui/componentes';
+import type { Hold, PasajeroReserva, Perfil } from '../types';
+import { Aviso, Boton, Campo, CampoFecha, Cargando, COLOR, estilos, Opciones, PieFijo, Tarjeta, useRellenoInferior } from '../ui/componentes';
+import { SelectorAsientos } from './SelectorAsientos';
 
 const dia = (iso: string) => new Date(`${iso}T12:00:00`);
 
@@ -32,7 +34,8 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
     ultimo: (oferta.itinerarios.at(-1)?.llegada.hora ?? oferta.itinerarios.at(-1)?.salida.hora)?.slice(0, 10) ?? hoy,
   };
   const claveHold = useRef(Crypto.randomUUID());
-  const claveReserva = useRef(Crypto.randomUUID());
+  // Reserva: una clave por INTENCIÓN (mismo cuerpo); si el cliente corrige algo tras un rechazo, otra clave (lib/idempotencia).
+  const intencionReserva = useRef<Intencion | null>(null);
   const referenciaPago = useRef<string | null>(null);
   // El intento de pago vigente (misma tarjeta y monto): un reintento repite la misma autorización en la pasarela.
   const intentoPago = useRef<IntentoPago | null>(null);
@@ -41,12 +44,18 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
   const [hold, setHold] = useState<Hold | null>(null);
   const [errorHold, setErrorHold] = useState<string | null>(null);
   const [restantes, setRestantes] = useState(0);
-  const [lista, setLista] = useState<PasajeroReserva[]>(() => {
-    const vacios = pasajerosVacios(pasajeros);
-    // El titular de la cuenta suele ser el primer pasajero: se precarga su nombre y su correo (editable).
-    const [nombre = '', ...apellidos] = (sesion?.usuario.nombre ?? '').split(' ');
-    return vacios.map((p, i) => (i === 0 ? { ...p, firstName: nombre, lastName: apellidos.join(' '), contact: { email: sesion?.usuario.email ?? '', phone: '' } } : p));
-  });
+  // Pasajeros vacíos: quien compra no siempre viaja. Solo el CONTACTO de la reserva se propone con el correo de la cuenta.
+  const [lista, setLista] = useState<PasajeroReserva[]>(() =>
+    pasajerosVacios(pasajeros).map((p, i) => (i === 0 ? { ...p, contact: { email: sesion?.usuario.email ?? '', phone: '' } } : p)),
+  );
+  // «Viajo yo» (opcional, apagado): copia el perfil guardado al primer pasajero.
+  const [viajoYo, setViajoYo] = useState(false);
+  const [cargandoPerfil, setCargandoPerfil] = useState(false);
+  const [avisoPerfil, setAvisoPerfil] = useState<string | null>(null);
+  const perfil = useRef<Perfil | null>(null);
+  // Asientos (opcional): segmentId → passengerId → asiento.
+  const [asientos, setAsientos] = useState<Record<string, Record<string, string>>>({});
+  const [eligiendo, setEligiendo] = useState<{ segmentId: string; vuelo: string; cabina: string } | null>(null);
   const [tarjeta, setTarjeta] = useState<DatosTarjeta>({ titular: '', numero: '', mes: 12, anio: new Date().getFullYear() + 2, cvv: '' });
   const [faltan, setFaltan] = useState<string[]>([]);
   const [procesando, setProcesando] = useState(false);
@@ -57,6 +66,7 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
     try {
       setHold(await retenerOferta(oferta.offerId, selecciones, pasajeros, claveHold.current));
     } catch (e) {
+      if (operacionRechazada(e)) claveHold.current = Crypto.randomUUID(); // no se hizo: el reintento es otra intención
       setErrorHold(mensajeDeError(e));
     }
   }, [oferta.offerId, selecciones, pasajeros]);
@@ -75,6 +85,37 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
   // Un solo contacto para la reserva: el del primer pasajero se copia a todos (el contrato lo pide en cada uno).
   const conContacto = (l: PasajeroReserva[]) => l.map((p) => ({ ...p, contact: l[0]!.contact, nationality: p.nationality.toUpperCase() }));
 
+  async function alternarViajoYo(activar: boolean) {
+    setAvisoPerfil(null);
+    if (!activar) {
+      // Se vacía el primer pasajero (el contacto de la reserva se conserva).
+      setViajoYo(false);
+      setLista((prev) => prev.map((p, i) => (i === 0 ? { ...pasajerosVacios(pasajeros)[0]!, contact: p.contact } : p)));
+      return;
+    }
+    setCargandoPerfil(true);
+    try {
+      perfil.current = perfil.current ?? (await obtenerPerfil());
+      if (!perfil.current) {
+        setAvisoPerfil('Todavía no guardaste tu perfil: puedes hacerlo en la pestaña Cuenta.');
+        return;
+      }
+      const datos = perfil.current;
+      setViajoYo(true);
+      setLista((prev) => prev.map((p, i) => (i === 0 ? pasajeroDesdePerfil(p, datos) : p)));
+    } catch (e) {
+      setAvisoPerfil(mensajeDeError(e));
+    } finally {
+      setCargandoPerfil(false);
+    }
+  }
+
+  // Tramos de la oferta con la cabina de la tarifa elegida en su itinerario (vacío con un BFF anterior a 1.1.0).
+  const tramos = oferta.itinerarios.flatMap((it, i) => it.tramos.map((t) => ({ ...t, cabina: selecciones[i]?.cabina ?? '' })));
+  // Los infantes viajan en brazos: no tienen asiento.
+  const conAsientoPropio = lista.filter((p) => p.passengerType !== 'INFANT').map((p, i) => ({ passengerId: p.passengerId, etiqueta: p.firstName.trim() || `Pasajero ${i + 1}` }));
+  const asientosDe = (p: PasajeroReserva) => tramos.flatMap((t) => (asientos[t.segmentId]?.[p.passengerId] ? [{ segmentId: t.segmentId, seatNumber: asientos[t.segmentId]![p.passengerId]! }] : []));
+
   async function usarTarjetaDePrueba() {
     try {
       const aprobada = (await tarjetasDePrueba()).find((t) => t.resultado === 'AUTHORIZED');
@@ -87,7 +128,10 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
 
   async function confirmar() {
     if (enviando.current || !hold) return; // evita el doble toque
-    const completos = conContacto(lista);
+    const completos = conContacto(lista).map((p) => {
+      const elegidos = asientosDe(p);
+      return elegidos.length ? { ...p, assignedSeats: elegidos } : p;
+    });
     const pendientes = completos.flatMap((p, i) => faltantesPasajero(p, viaje, hoy).map((f) => `${i + 1}: ${f}`));
     setFaltan(pendientes);
     if (pendientes.length) return setError('Completa los datos marcados de los pasajeros.');
@@ -108,11 +152,17 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
         }
         referenciaPago.current = pago.paymentReference;
       }
-      const reserva = await crearReserva(hold.holdId, completos, referenciaPago.current, claveReserva.current);
+      const cuerpo = { holdId: hold.holdId, pasajeros: completos, paymentReference: referenciaPago.current };
+      intencionReserva.current = intencionPara(intencionReserva.current, cuerpo, () => Crypto.randomUUID());
+      const reserva = await crearReserva(hold.holdId, completos, referenciaPago.current, intencionReserva.current.clave);
       navigation.reset({ index: 1, routes: [{ name: 'Buscar' }, { name: 'Voucher', params: { bookingId: reserva.bookingId } }] });
     } catch (e) {
       const codigo = codigoDeError(e);
+      // Rechazada (4xx): no se hizo; el próximo intento, aunque sea igual, es otra intención con otra clave.
+      if (operacionRechazada(e)) intencionReserva.current = null;
       if (codigo === 'HOLD_EXPIRED' || codigo === 'OFFER_NO_LONGER_AVAILABLE') setError(`${mensajeDeError(e)} Vuelve a buscar la oferta.`);
+      else if (codigo === 'SEAT_TAKEN') setError(`${mensajeDeError(e)} Elige otro asiento (o quítalo y se te asignará uno en el check-in).`);
+      else if (operacionRechazada(e)) setError(mensajeDeError(e));
       else setError(`${mensajeDeError(e)} Reintenta: no se duplicará tu reserva.`);
     } finally {
       enviando.current = false;
@@ -145,6 +195,15 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
           </Text>
         </Tarjeta>
         {vencido ? <Boton titulo="Volver a buscar" secundario onPress={() => navigation.goBack()} /> : null}
+
+        <Tarjeta>
+          <View style={estilos.entre}>
+            <Text style={[estilos.subtitulo, { flexShrink: 1 }]}>Viajo yo: usar mi perfil</Text>
+            <Switch value={viajoYo} disabled={cargandoPerfil} onValueChange={(v) => void alternarViajoYo(v)} trackColor={{ true: COLOR.acento, false: COLOR.borde }} thumbColor={viajoYo ? COLOR.primario : '#f4f4f4'} />
+          </View>
+          <Text style={estilos.suave}>Opcional: completa al primer pasajero con tu perfil guardado. Déjalo apagado si compras para otra persona.</Text>
+          {avisoPerfil ? <Aviso texto={avisoPerfil} tipo="info" /> : null}
+        </Tarjeta>
 
         {lista.map((p, i) => (
           <Tarjeta key={p.passengerId}>
@@ -195,6 +254,38 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
             {faltan.some((f) => f.startsWith(`${i + 1}:`)) ? <Aviso texto={`Falta o es inválido: ${faltan.filter((f) => f.startsWith(`${i + 1}:`)).map((f) => f.slice(f.indexOf(':') + 2)).join(', ')}`} /> : null}
           </Tarjeta>
         ))}
+
+        {tramos.length && conAsientoPropio.length ? (
+          <Tarjeta>
+            <Text style={estilos.subtitulo}>Asientos (opcional)</Text>
+            <Text style={estilos.suave}>Si no eliges, te asignamos uno en el check-in.</Text>
+            {tramos.map((t) => {
+              const elegidos = Object.values(asientos[t.segmentId] ?? {});
+              return (
+                <Pressable key={t.segmentId} accessibilityRole="button" onPress={() => setEligiendo(t)} style={[estilos.entre, { paddingVertical: 8 }]}>
+                  <Text style={estilos.texto}>{t.vuelo}</Text>
+                  <Text style={{ color: COLOR.primario, fontWeight: '600' }}>{elegidos.length ? elegidos.join(', ') : 'Elegir'}</Text>
+                </Pressable>
+              );
+            })}
+          </Tarjeta>
+        ) : null}
+        {eligiendo ? (
+          <SelectorAsientos
+            visible
+            offerId={oferta.offerId}
+            segmentId={eligiendo.segmentId}
+            vuelo={eligiendo.vuelo}
+            cabina={eligiendo.cabina}
+            pasajeros={conAsientoPropio}
+            asignados={asientos[eligiendo.segmentId] ?? {}}
+            onListo={(elegidos) => {
+              setAsientos((prev) => ({ ...prev, [eligiendo.segmentId]: elegidos }));
+              setEligiendo(null);
+            }}
+            onCerrar={() => setEligiendo(null)}
+          />
+        ) : null}
 
         <Tarjeta>
           <View style={estilos.entre}>
