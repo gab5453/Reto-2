@@ -1,7 +1,7 @@
 import { BottomTabBarHeightContext } from '@react-navigation/bottom-tabs';
-import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
+import DateTimePicker, { DateTimePickerAndroid, type DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import { type ReactNode, useContext, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, type TextInputProps, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, TextInput, type TextInputProps, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Path, Stop } from 'react-native-svg';
 import { aFechaIso, formatoFechaLarga } from '../lib/reglas';
@@ -135,15 +135,20 @@ export function CampoFecha({ etiqueta, valor, minimo, maximo, inicial, ayuda, er
     if (event.type === 'set' && fecha) onChange(aFechaIso(fecha));
   };
   const actual = valor ? new Date(`${valor}T12:00:00`) : inicial;
+  const desde = actual < minimo ? minimo : actual > maximo ? maximo : actual;
+  // Android: el diálogo se abre de forma IMPERATIVA. Como componente, se volvía a dibujar con cada render de la pantalla (p. ej.
+  // el contador de la retención, cada segundo, en Confirmación) y regresaba a la fecha inicial mientras el cliente buscaba otra.
+  const abrir = () =>
+    Platform.OS === 'android' ? DateTimePickerAndroid.open({ value: desde, mode: 'date', minimumDate: minimo, maximumDate: maximo, onChange: elegir }) : setAbierto(true);
   return (
     <View style={estilos.campo}>
       <Text style={estilos.etiqueta}>{etiqueta}</Text>
-      <Pressable accessibilityRole="button" accessibilityLabel={`${etiqueta}: ${valor ? formatoFechaLarga(valor) : 'sin elegir'}`} onPress={() => setAbierto(true)} style={[estilos.input, error ? { borderColor: COLOR.error } : null]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`${etiqueta}: ${valor ? formatoFechaLarga(valor) : 'sin elegir'}`} onPress={abrir} style={[estilos.input, error ? { borderColor: COLOR.error } : null]}>
         <Text style={{ fontSize: 16, color: valor ? COLOR.texto : COLOR.suave }}>{valor ? formatoFechaLarga(valor) : 'Elegir fecha'}</Text>
       </Pressable>
       {ayuda && !error ? <Text style={estilos.suave}>{ayuda}</Text> : null}
       {error ? <Text style={estilos.errorCampo}>{error}</Text> : null}
-      {abierto ? <DateTimePicker value={actual < minimo ? minimo : actual > maximo ? maximo : actual} mode="date" minimumDate={minimo} maximumDate={maximo} onChange={elegir} /> : null}
+      {abierto && Platform.OS !== 'android' ? <DateTimePicker value={desde} mode="date" minimumDate={minimo} maximumDate={maximo} onChange={elegir} /> : null}
     </View>
   );
 }

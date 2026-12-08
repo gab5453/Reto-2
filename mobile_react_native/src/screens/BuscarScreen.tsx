@@ -1,6 +1,6 @@
-import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
+import DateTimePicker, { DateTimePickerAndroid, type DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { FlatList, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { FlatList, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { mensajeDeError } from '../api/client';
 import { listarAeropuertos } from '../api/movil';
 import { aFechaIso, errorPasajeros, formatoFecha, MAX_CON_ASIENTO } from '../lib/reglas';
@@ -37,14 +37,18 @@ export default function BuscarScreen({ navigation }: PropsDe<'Buscar'>) {
   }, []);
   useEffect(cargar, [cargar]);
 
-  const cambiarFecha = (event: DateTimePickerEvent, fecha?: Date) => {
-    const cual = calendario;
+  const cambiarFecha = (cual: 'ida' | 'regreso', event: DateTimePickerEvent, fecha?: Date) => {
     setCalendario(null);
     if (event.type !== 'set' || !fecha) return;
     if (cual === 'ida') {
       setIda(fecha);
-      if (regreso < fecha) setRegreso(fecha);
+      setRegreso((r) => (r < fecha ? fecha : r));
     } else setRegreso(fecha);
+  };
+  // Android: diálogo IMPERATIVO (como en `CampoFecha`): un render de la pantalla no lo devuelve a la fecha inicial.
+  const abrirCalendario = (cual: 'ida' | 'regreso') => {
+    if (Platform.OS !== 'android') return setCalendario(cual);
+    DateTimePickerAndroid.open({ value: cual === 'ida' ? ida : regreso, mode: 'date', minimumDate: cual === 'ida' ? new Date() : ida, onChange: (e, f) => cambiarFecha(cual, e, f) });
   };
 
   function buscar() {
@@ -84,18 +88,20 @@ export default function BuscarScreen({ navigation }: PropsDe<'Buscar'>) {
           onChange={setViaje}
         />
         <Tarjeta>
-          <Pressable onPress={() => setCalendario('ida')} style={estilos.entre}>
+          <Pressable onPress={() => abrirCalendario('ida')} style={estilos.entre}>
             <Text style={estilos.suave}>Ida</Text>
             <Text style={estilos.subtitulo}>{formatoFecha(aFechaIso(ida))}</Text>
           </Pressable>
           {viaje === 'idaVuelta' ? (
-            <Pressable onPress={() => setCalendario('regreso')} style={estilos.entre}>
+            <Pressable onPress={() => abrirCalendario('regreso')} style={estilos.entre}>
               <Text style={estilos.suave}>Regreso</Text>
               <Text style={estilos.subtitulo}>{formatoFecha(aFechaIso(regreso))}</Text>
             </Pressable>
           ) : null}
         </Tarjeta>
-        {calendario ? <DateTimePicker value={calendario === 'ida' ? ida : regreso} mode="date" minimumDate={calendario === 'ida' ? new Date() : ida} onChange={cambiarFecha} /> : null}
+        {calendario && Platform.OS !== 'android' ? (
+          <DateTimePicker value={calendario === 'ida' ? ida : regreso} mode="date" minimumDate={calendario === 'ida' ? new Date() : ida} onChange={(e, f) => cambiarFecha(calendario, e, f)} />
+        ) : null}
         <Tarjeta>
           {/* Mismas edades que la web (SearchWidget). */}
           <Contador etiqueta="Adultos" detalle="15 años o más" valor={pasajeros.adultos} min={1} max={pasajeros.adultos + libres} onChange={sumar('adultos')} />

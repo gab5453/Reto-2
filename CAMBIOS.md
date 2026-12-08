@@ -3729,3 +3729,16 @@ cierre de puertas −15 min). Para el pasajero que no puede mostrar su pase: el 
   resiliencia y la guía RDA3; `DEFENSA.md` con el guion del Reto 3 (app, panel en vivo, interoperabilidad) y preguntas nuevas.
 - **Verificación:** app `tsc`, 40 pruebas y `expo export`; web tipos, oxlint y 63 pruebas (2 nuevas). Falta verlo en el teléfono y
   publicar la web.
+
+### 07/12 — App: el calendario ya no salta a la fecha inicial; CI: `ws` 8.23.0 y `dompurify` 3.5.0
+
+- **App:** en el APK, al elegir la fecha de nacimiento o de vencimiento, el calendario volvía cada segundo a su fecha inicial (hoy
+  − 30 años; mañana). Causa: el contador de la retención redibuja Confirmación cada segundo y el `DateTimePicker` de Android, al
+  estar dibujado como componente, se reabría con su `value`. Ahora en Android se abre de forma imperativa
+  (`DateTimePickerAndroid.open`) en `CampoFecha` (Confirmación y Cuenta) y en Búsqueda; iOS sigue con el componente. Probado en
+  Expo Go por el responsable.
+- **CI de `fe6fc32`:** la auditoría bloqueó dos avisos altos nuevos. Raíz: `ws` (GHSA-37g9-w4hg-h9qr, DoS por *pong*) → 8.23.0
+  directo en el gateway y por `override` para `@nestjs/graphql` (su 14.2.2, que lo trae, tiene menos de 2 semanas: desde el 10/12
+  se puede subir y quitar el `override`). Web: `dompurify` de `jspdf` (GHSA-hrxw-jjj6-2g2j) → 3.5.0 solo en el lock.
+- **Verificación:** auditorías raíz y web con 0 avisos; `typecheck`; 229 pruebas de gateway, motor GraphQL, BFF y arquitectura;
+  web 63 pruebas y build; app `tsc`, 40 pruebas y `expo export`.
