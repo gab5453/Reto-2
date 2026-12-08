@@ -62,3 +62,12 @@ export function settlementCsv(report: SalesReport): string {
   ];
   return `${BOM}${rows.map((row) => row.map(cell).join(',')).join('\r\n')}\r\n`;
 }
+
+/**
+ * Actualización automática de la lista con «Ver más» ya usado: la primera página nueva va arriba (ventas recientes y estados al
+ * día) y lo cargado después se conserva, sin repetir reservas. Sin «Ver más», la página se reemplaza entera.
+ */
+export function mergeFirstPage<T extends { bookingId: string }>(loaded: T[], firstPage: T[]): T[] {
+  const fresh = new Set(firstPage.map((item) => item.bookingId));
+  return [...firstPage, ...loaded.filter((item) => !fresh.has(item.bookingId))];
+}

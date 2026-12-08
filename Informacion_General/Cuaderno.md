@@ -1,27 +1,30 @@
-# Cuaderno — Temas del Reto 2 aplicados a EcoAirlines
+# Cuaderno — Temas de los Retos 2 y 3 aplicados a EcoAirlines
 
-Este cuaderno recorre los temas de las **semanas 7 a 11** (documento *TEMAS RETO 2 INTEGRACIÓN DE SISTEMAS*) y, para cada uno,
-explica **el concepto** y **cómo se aplica en el Reto 2**, con el archivo donde se puede comprobar. Cuando el proyecto **no** usa algo
-(Kafka, Kong, un service mesh, mTLS…), se dice y se explica **por qué**.
+Este cuaderno recorre los temas de las **semanas 7 a 11** (documento *TEMAS RETO 2 INTEGRACIÓN DE SISTEMAS*) y de la **semana 12**
+(Reto 3: interoperabilidad y estándares) y, para cada uno, explica **el concepto** y **cómo se aplica en el proyecto**, con el archivo
+donde se puede comprobar. Cuando el proyecto **no** usa algo (Kafka, Kong, un service mesh, mTLS…), se dice y se explica **por qué**.
 
 - **Proyecto:** EcoAirlines v2, migración del monolito del Reto 1 a microservicios, integrado con **Booking Prototipo** según el
-  contrato de Vuelos v2 del grupo.
-- **Estado:** 15/11/2026, rama `feature/v2-microservicios`, desplegado en Azure (versión `e0f6876`).
+  contrato de Vuelos v2 del grupo. En el **Reto 3** se agregan los 4 BFF y la **app móvil en React Native** para el cliente.
+- **Estado:** 07/12/2026, rama `feature/v2-microservicios`, desplegado en Azure (versión `d6f8e71`; app móvil en `0c91dc0`).
 - **Rutas:** todas son relativas a la carpeta `Reto 2/`.
-- **Más detalle:** arquitectura en `ARQUITECTURA.md`, decisiones (D1–D57) en `PLAN/PLAN.md` §7, pruebas en
-  `Informacion_General/Pruebas.md`, seguridad en `Informacion_General/Seguridad.md` y bitácora en `CAMBIOS.md`.
+- **Más detalle:** arquitectura en `ARQUITECTURA.md`, decisiones (D1–D62) en `PLAN/PLAN.md` §7, BFF en `PLAN/PLAN_RETO3_BFF.md`,
+  app en `PLAN/PLAN_RETO3_APP.md`, pruebas en `Informacion_General/Pruebas.md`, seguridad en `Informacion_General/Seguridad.md` y
+  bitácora en `CAMBIOS.md`.
 
 ---
 
 ## 0. El sistema en una página
 
 ```
- Web PWA (React, solo GraphQL)          Booking Prototipo (REST v2 + OAuth2)
-            │                                        │
-            └──────────────► Caddy (HTTPS, Let's Encrypt) ◄─────┘
-                                      │
-                         Gateway (REST /api/v2/vuelos · GraphQL /api/graphql)
-                                      │
+ Web PWA (React, GraphQL)   App móvil (React Native, REST)   Booking Prototipo (REST v2 + OAuth2)
+            │                          │                                 │
+            └──────────────► Caddy (HTTPS, Let's Encrypt) ◄──────────────┘
+                                       │
+     Gateway: solo enruta y revisa el token en la puerta (REST /api/v2/vuelos · /api/bff/*)
+                                       │
+     4 BFF (Reto 3): Booking (fachada REST v2) · Web (GraphQL) · Admin (GraphQL) · Móvil (REST compacto)
+                                       │
      5 MS de respuesta: Vuelos · Reservas · Postventa · Clientes · Admin   (validan contra el contrato)
                                       │
                     ESB: enrutador · 11 sagas · composición · entrada de eventos de Booking
@@ -38,11 +41,12 @@ explica **el concepto** y **cómo se aplica en el Reto 2**, con el archivo donde
 | REST + OpenAPI 3 | Contrato v2 (Booking), MS internos, ESB, Payment API | `contract/vuelos-openapi-v2.yaml`, `contract/*.openapi.yaml` |
 | gRPC + Protobuf | ESB → MS.G.Offers; Offers → Booking (stock) | `contract/ms-g-offers.proto`, `contract/booking-inventory.proto` |
 | SOAP + WSDL + XSD (SOA) | ESB → MS.G.PostSale | `contract/ms-g-post-sale.wsdl` + `.xsd` |
-| GraphQL (con suscripciones) | Web → gateway | `contract/gateway.graphql` |
+| GraphQL (con suscripciones) | Web → BFF Web y BFF Admin (por el gateway) | `contract/bff-web.graphql`, `contract/bff-admin.graphql` |
+| REST compacto (Reto 3) | App móvil → BFF Móvil (por el gateway) | `contract/bff-movil.openapi.yaml` (1.1.0) |
 | AMQP + CloudEvents 1.0 | Bus interno, webhooks a Booking, eventos de Booking | `contract/events.asyncapi.yaml` |
 | OAuth2 + JWT RS256 / JWKS | Booking, la web y los servicios internos | `contract/ms-g-identity.openapi.yaml` |
 
-Todo está escrito en **TypeScript** (Node 24, NestJS 12, React 19).
+Todo está escrito en **TypeScript** (Node 24, NestJS 12, React 19; la app, en Expo SDK 58 con React Native 0.88).
 
 ---
 
@@ -1213,13 +1217,130 @@ Con un `X-Correlation-Id` se reconstruye **quién hizo qué y cuándo** a travé
 
 ---
 
+# Semana 12 — Interoperabilidad y estándares (Reto 3)
+
+**Interoperabilidad** es la capacidad de que sistemas hechos por equipos distintos, con tecnologías distintas, intercambien datos
+**y los usen correctamente** sin que nadie tenga que traducirlos a mano. En EcoAirlines conviven cinco protocolos, tres clientes
+(Booking, la web y la app) y un socio externo (Booking) que no controlamos: la interoperabilidad no es un extra, es la razón de ser
+del proyecto. Se suele separar en tres niveles; cada uno se apoya en el anterior.
+
+| Nivel | Pregunta que responde | Si falla… |
+|---|---|---|
+| **Técnica** | ¿Los sistemas pueden **conectarse** y mover bytes? (red, protocolo, seguridad del canal) | No hay comunicación: tiempo de espera, conexión rechazada, TLS inválido |
+| **Sintáctica** | ¿Entienden el **formato** de lo que reciben? (estructura, tipos, codificación) | El mensaje llega pero no se puede leer: JSON inválido, campo con otro tipo, XML que no cumple el XSD |
+| **Semántica** | ¿Entienden **lo mismo** con cada dato? (significado, unidades, estados, identidades) | Es el error más peligroso: todo «funciona», pero un `CONFIRMED` o un `79.85` se interpretan distinto y el dato queda mal |
+
+## 12.1 Interoperabilidad técnica: cómo se conectan
+
+| Canal | Protocolo | Por qué ese |
+|---|---|---|
+| Booking → nosotros | HTTPS + REST (contrato v2) con OAuth2 `client_credentials` | Es lo que acordó el grupo; REST es el mínimo común entre equipos con lenguajes distintos |
+| Web → BFF Web / BFF Admin | HTTPS + GraphQL; WebSocket (`graphql-ws`) para lo que cambia en vivo | La web pide exactamente los campos de cada pantalla |
+| App móvil → BFF Móvil (Reto 3) | HTTPS + REST compacto | Respuestas pequeñas para teléfonos de gama baja y redes lentas (D60, D62) |
+| ESB → MS.G.Offers | gRPC (HTTP/2 + Protobuf) | Contrato binario y tipado para la operación más frecuente (requisito del ingeniero) |
+| ESB → MS.G.PostSale | SOAP 1.1 + WSDL | Simula un sistema heredado SOA (requisito del ingeniero) |
+| Servicios ↔ bus | AMQP 0-9-1 (RabbitMQ) | Desacopla en el tiempo: quien publica no espera a quien consume |
+| Nosotros → Booking (stock) | REST (D53; el gRPC de `booking-inventory.proto` queda como alternativa) | Booking publicó ese canal para todos los equipos; su gRPC no era alcanzable desde Internet (BKG-13) |
+| Navegador / app → Payment API | HTTPS + REST | La tarjeta nunca pasa por nuestros servicios |
+
+**Puntos clave:** una sola puerta pública (Caddy con TLS de Let's Encrypt); dentro, cada protocolo se traduce en un solo lugar (el
+ESB habla gRPC y SOAP para que nadie más tenga que hacerlo). Cada servicio expone `/health` para que Docker y el monitoreo sepan si
+puede atender.
+
+## 12.2 Interoperabilidad sintáctica: el formato de los datos
+
+Cada canal tiene su **contrato escrito antes del código** (semana 7) y un validador automático:
+
+| Formato | Estándar | Dónde se valida |
+|---|---|---|
+| REST | **OpenAPI 3.0.3** (`contract/*.openapi.yaml`) | Ajv valida la entrada en los MS de respuesta y en el BFF Móvil; en la salida, el *Projector* deja solo lo que el contrato declara |
+| gRPC | **Protobuf proto3** (`ms-g-offers.proto`) | El propio compilador de Protobuf |
+| SOAP | **WSDL 1.1 + XSD** (`ms-g-post-sale.wsdl`, `.xsd`) | La librería SOAP contra el XSD |
+| GraphQL | SDL (`bff-web.graphql`, `bff-admin.graphql`) | El esquema de GraphQL; una prueba valida cada consulta de la web contra el contrato de **su** BFF |
+| Eventos | **AsyncAPI 3.0** + **CloudEvents 1.0** (`events.asyncapi.yaml`) | Envoltura común: `id`, `source`, `type`, `time`, `datacontenttype` |
+| Errores | **RFC 7807 ProblemDetails** con `code`, `instance`, `correlation_id`, `timestamp` | En todos los servicios; los errores gRPC y los `soap:Fault` se traducen a ProblemDetails **sin perder el `code`** |
+
+Formatos de dato estándar, para que no haya que adivinar:
+
+| Dato | Formato | Ejemplo |
+|---|---|---|
+| Fechas y horas | RFC 3339 con zona | `2026-12-15T06:00:00-05:00` (la app muestra la hora **local del aeropuerto**, sin convertirla a la del teléfono) |
+| Dinero | Decimal **como texto** + moneda ISO 4217 | `{ "currency": "USD", "total": "79.85" }` (evita errores de punto flotante) |
+| Aeropuertos | Código IATA de 3 letras | `UIO`, `GYE` |
+| Nacionalidad | ISO 3166-1 alfa-2 | `EC` |
+| Teléfono | E.164 | `+593987654321` (validado en el BFF Móvil 1.1.0) |
+| Identificadores de operación | UUID v4 | `Idempotency-Key`, `X-Correlation-Id` |
+
+## 12.3 Interoperabilidad semántica: que todos entiendan lo mismo
+
+Aquí está el trabajo más fino del proyecto:
+
+- **Un vocabulario común: el contrato v2.** Los estados (`BookingStatus`: `PENDING` … `CANCELLED`; `TicketStatus`; estado del vuelo)
+  son enumeraciones cerradas del contrato del grupo. Nadie inventa un estado: si Booking ve `CANCELLATION_PENDING`, significa lo
+  mismo para todos los equipos. Una inconsistencia en el contrato no se «arregla» por nuestra cuenta: se registra en `HALLAZGOS.md`
+  (serie BKG) y se acuerda con Booking.
+- **Identidad sin ambigüedad.** El dueño de una reserva sale **siempre del token**: el `sub` (web y app) o
+  `partner:<client_id>:<X-User-Id>` (Booking). Así un mismo número de usuario de dos socios distintos nunca es la misma persona
+  (`packages/shared/src/respuesta/principal.ts`).
+- **El mismo proceso tiene el mismo nombre en todos los protocolos.** El `X-Correlation-Id` viaja en HTTP, en la metadata gRPC
+  (`x-correlation-id`), en el `<soap:Header>` y en el evento (`correlation_id` y la extensión `correlationid` de CloudEvents).
+- **Errores con significado estable.** La app y la web deciden por el `code` (`SEAT_TAKEN`, `QUOTE_EXPIRED`,
+  `IDEMPOTENCY_KEY_REUSED`…), nunca por el número HTTP. Un `DEADLINE_EXCEEDED` de gRPC y un `soap:Fault` sin respuesta significan lo
+  mismo para el cliente: `503 PROVIDER_UNAVAILABLE` con `Retry-After`.
+- **Eventos de otro dominio, traducidos a los nuestros.** Booking emite `ec.edu.epn.booking.pagos.payment.confirmed`,
+  `…payment.failed` y `…paquetes.package.cancelled`; el ESB los traduce a la acción de nuestro dominio (confirmar o compensar una
+  saga) y descarta los repetidos por su `id` (`inbound_events`).
+- **Traducción por cliente en los BFF (Reto 3).** El BFF Móvil habla el idioma de la app: `cabins → rows → seats` pasa a
+  `cabinas → filas → asientos`, `isAvailable` (o `status: AVAILABLE`) a `disponible`, y los nombres de los campos con error
+  (`invalidParams`) se devuelven con los nombres que la app envió (`pasajeros`, no `passengers`). El **significado** no cambia; solo
+  la forma.
+- **Lo que un dato significa también decide quién lo ve.** La asistencia médica es un dato de salud: el BFF Móvil la quita del
+  perfil (y el *Projector* la quitaría igual si se colara), y además la **conserva** al guardar, porque el backend reemplaza el
+  perfil completo (hallazgo de M2).
+- **Idempotencia con el mismo significado en ambos lados.** Una `Idempotency-Key` representa **una intención**. Hallazgo de M3: el
+  ESB guarda también las respuestas 4xx bajo la clave; si el cliente corregía un dato y reintentaba con la misma clave, recibía
+  `IDEMPOTENCY_KEY_REUSED`. Ahora la app genera la clave por intención (mismo cuerpo, misma clave) y la renueva tras un rechazo.
+
+## 12.4 Normalización del intercambio de datos
+
+- **Normalizar al entrar, no en cada pantalla.** La app tiene normalizadores (`mobile_react_native/src/types/index.ts`) que aceptan
+  formas distintas (`marca` o `fareBrand`, número o texto en un precio) y **nunca inventan** un valor: un precio ausente se muestra
+  como «Precio no disponible» (guía RDA3 §4.1).
+- **Copias de lectura en vez de consultas cruzadas.** Cada servicio es dueño de sus datos; lo que otro necesita seguido le llega como
+  copia publicada por la saga o por un evento (`fare_prices` en Offers, `scheduled_flights` en FlightStatus). Nadie lee la base de
+  otro.
+- **Entrega fiable:** *outbox* (el evento se guarda en la misma transacción que el cambio), 5 intentos con espera creciente y cola
+  de fallidos (`packages/shared/src/bus/amqp.ts`).
+- **Evolución sin romper (SemVer, semana 7).** El BFF Móvil pasó de 1.0.0 a **1.1.0** solo **agregando** campos y rutas (asientos,
+  boletos, perfil): una app vieja ignora lo nuevo y una app nueva tolera su ausencia (`tramos` vacío ⇒ no ofrece elegir asiento).
+  El contrato v2 del grupo no cambió.
+
+## 12.5 Buenas prácticas entre dominios heterogéneos (lo que aprendimos)
+
+1. **Contrato primero y un dueño por contrato.** El del grupo (v2) no se toca; los nuestros se versionan.
+2. **Traducir en el borde, una sola vez.** El ESB traduce gRPC y SOAP; cada BFF traduce para su cliente. El núcleo no conoce a los
+   clientes.
+3. **Lector tolerante, escritor estricto.** Al recibir, aceptar variaciones razonables; al enviar, cumplir el contrato exacto
+   (el *Projector* no deja salir campos que el contrato no declara).
+4. **Nunca suponer: preguntar y registrar.** Cada duda con Booking quedó en `HALLAZGOS.md` con su estado.
+5. **Pruebas de conformidad automáticas** contra el contrato (`npm run test:conformidad-v2`, 54 casos) y contratos de consumidor
+   (Pact, semana 9).
+6. **Un solo identificador para seguir un proceso** de punta a punta, en todos los protocolos (semana 10).
+
+**No aplicado (y por qué):** un modelo canónico formal u ontologías (JSON-LD, RDF): con un solo socio y un contrato acordado, el
+contrato v2 cumple el papel de modelo canónico. Estándares de la industria aérea como NDC de IATA: fuera del alcance académico; se
+usan los códigos IATA de aeropuerto.
+
+---
+
 ## Resumen: qué se aplicó y qué no
 
-| Tema | Aplicado en el Reto 2 | No aplicado (y por qué) |
+| Tema | Aplicado en los Retos 2 y 3 | No aplicado (y por qué) |
 |---|---|---|
 | Contratos | Schema-first en REST, gRPC, SOAP, GraphQL y AsyncAPI; validación con Ajv; SemVer; `/api/v2` | Avro/Kafka y Schema Registry (volumen bajo, VM de 4 GB; el repositorio cumple el papel de registro) |
 | Gateway | Gateway propio (BFF REST + GraphQL), Caddy como proxy, ESB como agregador, *rate limiting*, JWT + API Key | Kong/Apigee (costo y lógica de traducción propia), caché de respuestas (datos que cambian en segundos), canary (una sola réplica) |
 | Service mesh | Sus funciones en código: tokens de servicio, *circuit breaker*, reintentos, OpenTelemetry | Istio/Linkerd (sin Kubernetes, sin memoria para sidecars) |
-| Pruebas | Pirámide (~1 600 + 57 web), Pact, conformidad, E2E con Playwright, CI con gates, cobertura con mínimos, mutaciones a mano | Snapshot testing, Pact Broker, Stryker, TDD sistemático |
+| Pruebas | Pirámide (~1 650 + 63 web + 40 app móvil), Pact, conformidad, E2E con Playwright, CI con gates, cobertura con mínimos, mutaciones a mano | Snapshot testing, Pact Broker, Stryker, TDD sistemático |
 | Observabilidad | OpenTelemetry, Prometheus, Tempo, Loki, Grafana, alertas, correlation ID, vista «Recorrido» | Jaeger/ELK (Tempo y Loki consumen menos), SLO formales y alertas por *burn rate* (mejora posible), *sampling* (se guarda el 100 %) |
 | Seguridad | OAuth2 `client_credentials`, JWT RS256 + JWKS + rotación, HMAC, scopes, RBAC + dueño, Zero Trust interno, TLS público, `scrypt`, AES-256-GCM, OWASP Top 10 | mTLS y TLS interno, WAF (costo), usuario de RabbitMQ por servicio (mejora posible) |
+| Interoperabilidad (S12, Reto 3) | Técnica (REST, gRPC, SOAP, GraphQL, AMQP, TLS), sintáctica (OpenAPI, proto3, WSDL/XSD, AsyncAPI, CloudEvents, RFC 7807, RFC 3339, ISO 4217, IATA, E.164) y semántica (enumeraciones del contrato v2, dueño desde el token, correlation ID, `code` estables, traducción por BFF); normalización y SemVer aditivo | Modelo canónico formal u ontologías (el contrato v2 cumple ese papel), NDC de IATA (fuera del alcance) |

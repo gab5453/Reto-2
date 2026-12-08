@@ -113,7 +113,7 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
   // Tramos de la oferta con la cabina de la tarifa elegida en su itinerario (vacío con un BFF anterior a 1.1.0).
   const tramos = oferta.itinerarios.flatMap((it, i) => it.tramos.map((t) => ({ ...t, cabina: selecciones[i]?.cabina ?? '' })));
   // Los infantes viajan en brazos: no tienen asiento.
-  const conAsientoPropio = lista.filter((p) => p.passengerType !== 'INFANT').map((p, i) => ({ passengerId: p.passengerId, etiqueta: p.firstName.trim() || `Pasajero ${i + 1}` }));
+  const conAsientoPropio = lista.filter((p) => p.passengerType !== 'INFANT').map((p, i) => ({ passengerId: p.passengerId, etiqueta: `${p.firstName} ${p.lastName}`.trim() || `Pasajero ${i + 1}` }));
   const asientosDe = (p: PasajeroReserva) => tramos.flatMap((t) => (asientos[t.segmentId]?.[p.passengerId] ? [{ segmentId: t.segmentId, seatNumber: asientos[t.segmentId]![p.passengerId]! }] : []));
 
   async function usarTarjetaDePrueba() {

@@ -1,5 +1,7 @@
+import { BottomTabBarHeightContext } from '@react-navigation/bottom-tabs';
 import { useCallback, useEffect, useState } from 'react';
 import { FlatList, Modal, Pressable, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { mensajeDeError } from '../api/client';
 import { obtenerAsientos } from '../api/movil';
 import type { Asiento, MapaAsientos } from '../types';
@@ -11,13 +13,23 @@ export interface PasajeroConAsiento {
   etiqueta: string;
 }
 
-const CARACTERISTICAS: Record<string, string> = { WINDOW: 'ventana', AISLE: 'pasillo', EXTRA_LEGROOM: 'más espacio', EMERGENCY_EXIT: 'salida de emergencia' };
+const CARACTERISTICAS: Record<string, string> = { WINDOW: 'ventana', AISLE: 'pasillo', EXTRA_LEGROOM: 'espacio extra', EMERGENCY_EXIT: 'salida de emergencia' };
+const LADO = 40; // 6 asientos + número de fila + pasillo caben en 360 px (los botones de la app miden 48)
+
+const iniciales = (nombre: string) =>
+  nombre
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]!.toUpperCase())
+    .join('') || '?';
 
 /**
- * Elegir asiento (OPCIONAL, APP-D6): mapa de UN tramo, solo de la cabina comprada (el backend no acepta otra). Se toca un
- * asiento libre para el pasajero activo; tocarlo de nuevo lo quita. Nada se reserva aquí: los asientos viajan en
- * `assignedSeats` al reservar y la saga los valida ANTES de cobrar (si alguien lo tomó: `SEAT_TAKEN`, se elige otro). Los
- * infantes viajan en brazos y no aparecen. Si no se elige, se asigna uno en el check-in.
+ * Elegir asiento (OPCIONAL, APP-D6), igual que en la web (`SeatMapPicker`): número de fila a la izquierda, el pasillo entre los
+ * dos asientos de pasillo, y los mismos colores (libre, tu elección, tu grupo con sus iniciales, ocupado y espacio extra). Mapa
+ * de UN tramo, solo de la cabina comprada. Nada se reserva aquí: los asientos viajan en `assignedSeats` al reservar y la saga
+ * los valida ANTES de cobrar (`SEAT_TAKEN`: se elige otro). Los infantes viajan en brazos y no aparecen. Sin elegir, se asigna
+ * uno en el check-in.
  */
 export function SelectorAsientos({ visible, offerId, segmentId, vuelo, cabina, pasajeros, asignados, onListo, onCerrar }: {
   visible: boolean;
@@ -31,6 +43,7 @@ export function SelectorAsientos({ visible, offerId, segmentId, vuelo, cabina, p
   onListo: (asignados: Record<string, string>) => void;
   onCerrar: () => void;
 }) {
+  const { top } = useSafeAreaInsets();
   const [mapa, setMapa] = useState<MapaAsientos | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [elegidos, setElegidos] = useState<Record<string, string>>(asignados);
@@ -54,14 +67,22 @@ export function SelectorAsientos({ visible, offerId, segmentId, vuelo, cabina, p
     void cargar();
   }, [visible]); // a propósito solo al abrir: no se recarga mientras se elige
 
+  const duenoDe = (numero: string) => Object.entries(elegidos).find(([, n]) => n === numero)?.[0];
+  const etiquetaDe = (passengerId: string) => pasajeros.find((p) => p.passengerId === passengerId)?.etiqueta ?? '';
+
   function tocar(asiento: Asiento) {
-    const dueno = Object.entries(elegidos).find(([, numero]) => numero === asiento.numero)?.[0];
+    const dueno = duenoDe(asiento.numero);
     if (dueno === activo) {
       // Tocar el propio asiento lo quita.
       setElegidos(({ [activo]: _quitado, ...resto }) => resto);
       return;
     }
-    if (!asiento.disponible || dueno) return;
+    if (dueno) {
+      // Asiento de un acompañante: se pasa a ese pasajero (como en la web).
+      setActivo(dueno);
+      return;
+    }
+    if (!asiento.disponible) return;
     const nuevos = { ...elegidos, [activo]: asiento.numero };
     setElegidos(nuevos);
     // Pasa al siguiente pasajero que todavía no tiene asiento.
@@ -70,83 +91,151 @@ export function SelectorAsientos({ visible, offerId, segmentId, vuelo, cabina, p
   }
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onCerrar}>
-      <View style={[estilos.pantalla, { paddingTop: 16 }]}>
-        <View style={[estilos.entre, { paddingHorizontal: 16 }]}>
-          <Text style={estilos.titulo}>
-            Asientos · {vuelo}
-          </Text>
-          <Pressable onPress={onCerrar} hitSlop={8} accessibilityRole="button">
-            <Text style={{ color: COLOR.primario, fontWeight: '600' }}>Cerrar</Text>
-          </Pressable>
-        </View>
-        <Text style={[estilos.suave, { paddingHorizontal: 16 }]}>Cabina {nombreCabina(cabina)}. Toca un asiento libre para el pasajero marcado.</Text>
-        <View style={[estilos.opciones, { paddingHorizontal: 16, paddingVertical: 10 }]}>
-          {pasajeros.map((p) => (
-            <Pressable
-              key={p.passengerId}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: p.passengerId === activo }}
-              onPress={() => setActivo(p.passengerId)}
-              style={[estilos.opcion, p.passengerId === activo && estilos.opcionActiva]}
-            >
-              <Text style={[estilos.texto, p.passengerId === activo && { color: '#fff', fontWeight: '600' }]}>
-                {p.etiqueta}: {elegidos[p.passengerId] ?? '—'}
-              </Text>
+    // El modal se dibuja de borde a borde (debajo de la barra de estado y de los botones del sistema) y TAPA la barra de
+    // pestañas: arriba se deja el alto de la barra de estado y, al quitar el contexto de pestañas, el pie fijo deja el de los
+    // botones del sistema (si no, «Listo» quedaba debajo de ellos).
+    <Modal visible={visible} animationType="slide" statusBarTranslucent navigationBarTranslucent onRequestClose={onCerrar}>
+      <BottomTabBarHeightContext.Provider value={undefined}>
+        <View style={[estilos.pantalla, { paddingTop: top + 12 }]}>
+          <View style={[estilos.entre, { paddingHorizontal: 16 }]}>
+            <Text style={[estilos.titulo, { flexShrink: 1 }]}>Asientos · {vuelo}</Text>
+            <Pressable onPress={onCerrar} hitSlop={12} accessibilityRole="button" style={{ minHeight: 48, justifyContent: 'center' }}>
+              <Text style={{ color: COLOR.primario, fontWeight: '600', fontSize: 16 }}>Cerrar</Text>
             </Pressable>
-          ))}
-        </View>
-        {error ? (
-          <View style={{ padding: 16, gap: 8 }}>
-            <Aviso texto={error} />
-            <Boton titulo="Reintentar" secundario onPress={() => void cargar()} />
           </View>
-        ) : !mapa ? (
-          <Cargando />
-        ) : mapa.filas.length === 0 ? (
-          <View style={{ padding: 16 }}>
-            <Aviso texto="No hay mapa de asientos para esta cabina. Se te asignará uno en el check-in." tipo="info" />
-          </View>
-        ) : (
-          <FlatList
-            data={mapa.filas}
-            keyExtractor={(f) => String(f.fila)}
-            contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 16, gap: 6 }}
-            initialNumToRender={12}
-            renderItem={({ item }) => {
-              const mitad = Math.ceil(item.asientos.length / 2);
+          <Text style={[estilos.suave, { paddingHorizontal: 16 }]}>Cabina {nombreCabina(cabina)}. Toca un asiento libre para el pasajero marcado.</Text>
+
+          <View style={[estilos.opciones, { paddingHorizontal: 16, paddingVertical: 10 }]}>
+            {pasajeros.map((p) => {
+              const esActivo = p.passengerId === activo;
               return (
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
-                  {item.asientos.map((a, i) => {
-                    const dueno = Object.entries(elegidos).find(([, numero]) => numero === a.numero)?.[0];
-                    const mio = dueno === activo;
-                    const fondo = mio ? COLOR.primario : dueno ? COLOR.acento : a.disponible ? COLOR.tarjeta : COLOR.borde;
-                    return (
-                      <View key={a.numero} style={{ flexDirection: 'row', alignItems: 'center' }}>
-                        {i === mitad ? <Text style={[estilos.suave, { width: 22, textAlign: 'center' }]}>{item.fila}</Text> : null}
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={`Asiento ${a.numero}, ${dueno ? 'elegido' : a.disponible ? 'libre' : 'ocupado'}${a.caracteristicas.length ? `, ${a.caracteristicas.map((c) => CARACTERISTICAS[c] ?? c).join(', ')}` : ''}`}
-                          accessibilityState={{ disabled: !a.disponible && !dueno, selected: Boolean(dueno) }}
-                          onPress={() => tocar(a)}
-                          style={{ width: 40, height: 40, borderRadius: 8, borderWidth: 1, borderColor: a.disponible || dueno ? COLOR.primario : COLOR.borde, backgroundColor: fondo, alignItems: 'center', justifyContent: 'center' }}
-                        >
-                          <Text style={{ fontSize: 12, color: mio || dueno ? '#fff' : a.disponible ? COLOR.texto : COLOR.suave }}>{a.numero.replace(/^\d+/, '')}</Text>
-                        </Pressable>
-                      </View>
-                    );
-                  })}
-                </View>
+                <Pressable
+                  key={p.passengerId}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: esActivo }}
+                  onPress={() => setActivo(p.passengerId)}
+                  style={[estilos.opcion, esActivo && estilos.opcionActiva]}
+                >
+                  <Text style={[estilos.texto, esActivo && { color: '#fff', fontWeight: '600' }]}>
+                    {p.etiqueta}: {elegidos[p.passengerId] ?? 'sin elegir'}
+                  </Text>
+                </Pressable>
               );
-            }}
-          />
-        )}
-        <PieFijo>
-          <Text style={estilos.suave}>Blanco: libre · gris: ocupado · verde: elegido. El asiento se confirma al pagar.</Text>
-          <Boton titulo="Listo" onPress={() => onListo(elegidos)} />
-          {Object.keys(elegidos).length ? <Boton titulo="Quitar los asientos de este vuelo" secundario onPress={() => setElegidos({})} /> : null}
-        </PieFijo>
-      </View>
+            })}
+          </View>
+
+          <Leyenda grupo={pasajeros.length > 1} />
+
+          {error ? (
+            <View style={{ padding: 16, gap: 8 }}>
+              <Aviso texto={error} />
+              <Boton titulo="Reintentar" secundario onPress={() => void cargar()} />
+            </View>
+          ) : !mapa ? (
+            <Cargando />
+          ) : mapa.filas.length === 0 ? (
+            <View style={{ padding: 16 }}>
+              <Aviso texto="No hay mapa de asientos para esta cabina. Se te asignará uno en el check-in." tipo="info" />
+            </View>
+          ) : (
+            <FlatList
+              data={mapa.filas}
+              keyExtractor={(f) => String(f.fila)}
+              contentContainerStyle={{ alignItems: 'center', paddingVertical: 8, gap: 6 }}
+              initialNumToRender={14}
+              renderItem={({ item }) => {
+                // El pasillo va entre dos asientos de pasillo seguidos (C y D), como en la web; si el mapa no los marca, al medio.
+                const marcaPasillo = item.asientos.some((a) => a.caracteristicas.includes('AISLE'));
+                const mitad = Math.ceil(item.asientos.length / 2);
+                return (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <Text style={[estilos.suave, { width: 26, textAlign: 'right', marginRight: 4, fontSize: 12 }]}>{item.fila}</Text>
+                    {item.asientos.map((a, i) => {
+                      const anterior = item.asientos[i - 1];
+                      const pasillo = marcaPasillo ? Boolean(anterior?.caracteristicas.includes('AISLE') && a.caracteristicas.includes('AISLE')) : i === mitad;
+                      const dueno = duenoDe(a.numero);
+                      return (
+                        <AsientoBoton
+                          key={a.numero}
+                          asiento={a}
+                          estado={dueno === activo ? 'mio' : dueno ? 'grupo' : a.disponible ? 'libre' : 'ocupado'}
+                          grupo={dueno && dueno !== activo ? etiquetaDe(dueno) : undefined}
+                          pasillo={pasillo}
+                          onPress={() => tocar(a)}
+                        />
+                      );
+                    })}
+                  </View>
+                );
+              }}
+            />
+          )}
+
+          <PieFijo>
+            <Text style={estilos.suave}>Elegir asiento es opcional y sin costo. Se confirma al pagar.</Text>
+            <Boton titulo="Listo" onPress={() => onListo(elegidos)} />
+            {Object.keys(elegidos).length ? <Boton titulo="Quitar los asientos de este vuelo" secundario onPress={() => setElegidos({})} /> : null}
+          </PieFijo>
+        </View>
+      </BottomTabBarHeightContext.Provider>
     </Modal>
+  );
+}
+
+type EstadoAsiento = 'libre' | 'mio' | 'grupo' | 'ocupado';
+
+/** Colores de la web (`index.css`, `.seat-*`): libre, tu elección, tu grupo, ocupado y espacio extra. */
+function colores(estado: EstadoAsiento, extra: boolean) {
+  switch (estado) {
+    case 'mio':
+      return { fondo: COLOR.primario, borde: COLOR.primario, texto: '#fff', ancho: 1 };
+    case 'grupo':
+      return { fondo: COLOR.tinte, borde: COLOR.primario, texto: COLOR.primarioOscuro, ancho: 2 };
+    case 'ocupado':
+      return { fondo: COLOR.borde, borde: COLOR.borde, texto: COLOR.suave, ancho: 1 };
+    default:
+      return { fondo: extra ? COLOR.tinte : COLOR.tarjeta, borde: COLOR.acento, texto: COLOR.texto, ancho: 1 };
+  }
+}
+
+function AsientoBoton({ asiento, estado, grupo, pasillo, onPress }: { asiento: Asiento; estado: EstadoAsiento; grupo?: string; pasillo: boolean; onPress: () => void }) {
+  const extra = asiento.caracteristicas.includes('EXTRA_LEGROOM');
+  const c = colores(estado, extra);
+  const rasgos = asiento.caracteristicas.map((x) => CARACTERISTICAS[x] ?? x).join(', ');
+  const situacion = estado === 'mio' ? 'tu elección' : estado === 'grupo' ? `de ${grupo}` : estado === 'ocupado' ? 'ocupado' : 'libre';
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Asiento ${asiento.numero}, ${situacion}${rasgos ? `, ${rasgos}` : ''}`}
+      accessibilityState={{ disabled: estado === 'ocupado', selected: estado === 'mio' }}
+      disabled={estado === 'ocupado'}
+      onPress={onPress}
+      style={{ marginLeft: pasillo ? 14 : 0, width: LADO, height: LADO, borderRadius: 8, borderWidth: c.ancho, borderColor: c.borde, backgroundColor: c.fondo, alignItems: 'center', justifyContent: 'center' }}
+    >
+      <Text style={{ fontSize: 13, color: c.texto, fontWeight: estado === 'grupo' || estado === 'mio' ? '700' : '400' }}>{grupo ? iniciales(grupo) : asiento.numero.replace(/^\d+/, '')}</Text>
+    </Pressable>
+  );
+}
+
+function Leyenda({ grupo }: { grupo: boolean }) {
+  const items: [string, EstadoAsiento, boolean][] = [
+    ['Libre', 'libre', false],
+    ['Tu elección', 'mio', false],
+    ...(grupo ? ([['Tu grupo', 'grupo', false]] as [string, EstadoAsiento, boolean][]) : []),
+    ['Ocupado', 'ocupado', false],
+    ['Espacio extra', 'libre', true],
+  ];
+  return (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, paddingHorizontal: 16, paddingBottom: 4 }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      {items.map(([texto, estado, extra]) => {
+        const c = colores(estado, extra);
+        return (
+          <View key={texto} style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <View style={{ width: 14, height: 14, borderRadius: 3, borderWidth: c.ancho, borderColor: c.borde, backgroundColor: c.fondo }} />
+            <Text style={[estilos.suave, { fontSize: 13 }]}>{texto}</Text>
+          </View>
+        );
+      })}
+    </View>
   );
 }

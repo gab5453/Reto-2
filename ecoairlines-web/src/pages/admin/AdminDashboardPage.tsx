@@ -5,6 +5,7 @@ import { Stat } from '../../components/AdminUi';
 import { ProblemAlert } from '../../components/ProblemAlert';
 import { cityOf } from '../../data/airports';
 import { formatDateTime, formatMoney, todayIso } from '../../lib/format';
+import { useAutoRefresh } from '../../lib/auto-refresh';
 import { AircraftTypesPanel } from './AircraftTypesPanel';
 import { AirportsPanel } from './AirportsPanel';
 import { FleetPanel } from './FleetPanel';
@@ -70,6 +71,9 @@ export function AdminDashboardPage() {
     };
   }, [token]);
 
+  // Indicadores al día sin recargar (ventas nuevas de la web, la app o Booking).
+  useAutoRefresh(() => void load(), 30_000, Boolean(token));
+
   if (!stats) {
     return (
       <div className="container section">
@@ -84,7 +88,7 @@ export function AdminDashboardPage() {
         <div>
           <p className="eyebrow">Portal administrativo</p>
           <h1>Operaciones EcoAirlines</h1>
-          <p className="muted small">Actualizado: {formatDateTime(refreshedAt)}</p>
+          <p className="muted small">Actualizado: {formatDateTime(refreshedAt)} · se actualiza solo cada 30 s</p>
         </div>
         <div className="admin-actions">
           <button type="button" className="btn btn-ghost" onClick={() => void load()}>Actualizar</button>

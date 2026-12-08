@@ -5,6 +5,8 @@ import type { BookingStatus } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { ChannelCell } from '../../components/AdminUi';
 import { ProblemAlert } from '../../components/ProblemAlert';
+import { mergeFirstPage } from '../../lib/admin-bookings';
+import { useAutoRefresh } from '../../lib/auto-refresh';
 import { STATUS_LABELS, formatDateTime, formatMoney, localDate, localTime } from '../../lib/format';
 
 const STATUSES: BookingStatus[] = ['CONFIRMED', 'TICKET_ISSUING', 'PENDING_PAYMENT', 'CHANGE_PENDING', 'CANCELLATION_PENDING', 'CANCELLED', 'FAILED'];
@@ -35,20 +37,44 @@ export function AdminBookingsPage() {
   const [draft, setDraft] = useState(() => Object.fromEntries(params.entries()) as Record<string, string>);
   const query = params.toString();
   // Cada resultado recuerda para qué filtros es: si cambian, lo anterior deja de mostrarse sin borrarlo en el efecto.
-  const [page, setPage] = useState<{ key: string; items: AdminBookingSummary[]; cursor: string | null; error?: unknown } | null>(null);
+  // `more`: ya se usó «Ver más» (la actualización automática conserva esas páginas).
+  const [page, setPage] = useState<{ key: string; items: AdminBookingSummary[]; cursor: string | null; more?: boolean; error?: unknown } | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [refreshedAt, setRefreshedAt] = useState<string>();
 
   useEffect(() => {
     if (!token) return;
     let active = true;
     listAdminBookings(token, filterFrom(new URLSearchParams(query))).then(
-      (data) => active && setPage({ key: query, items: data.items, cursor: data.nextCursor }),
+      (data) => {
+        if (!active) return;
+        setPage({ key: query, items: data.items, cursor: data.nextCursor });
+        setRefreshedAt(new Date().toISOString());
+      },
       (caught: unknown) => active && setPage({ key: query, items: [], cursor: null, error: caught }),
     );
     return () => {
       active = false;
     };
   }, [token, query]);
+
+  // Ventas nuevas (web, app o Booking) y cambios de estado sin recargar la página: la primera página cada 15 s. Un fallo
+  // pasajero no borra la lista (se reintenta en la siguiente vuelta); una respuesta para filtros anteriores se descarta.
+  const refresh = useCallback(() => {
+    if (!token || loadingMore) return;
+    const key = query;
+    listAdminBookings(token, filterFrom(new URLSearchParams(key))).then(
+      (data) => {
+        setPage((prev) => {
+          if (!prev || prev.key !== key) return prev;
+          return prev.more && !prev.error ? { ...prev, items: mergeFirstPage(prev.items, data.items) } : { key, items: data.items, cursor: data.nextCursor };
+        });
+        setRefreshedAt(new Date().toISOString());
+      },
+      () => undefined,
+    );
+  }, [token, query, loadingMore]);
+  useAutoRefresh(refresh, 15_000, Boolean(token));
 
   const current = page?.key === query ? page : null;
   const items = current?.items ?? null;
@@ -61,7 +87,7 @@ export function AdminBookingsPage() {
     setLoadingMore(true);
     try {
       const data = await listAdminBookings(token, filterFrom(new URLSearchParams(query)), current.cursor);
-      setPage({ key: query, items: [...current.items, ...data.items], cursor: data.nextCursor });
+      setPage({ key: query, items: [...current.items, ...data.items.filter((item) => !current.items.some((x) => x.bookingId === item.bookingId))], cursor: data.nextCursor, more: true });
     } catch (caught) {
       setPage({ ...current, error: caught });
     } finally {
@@ -88,7 +114,8 @@ export function AdminBookingsPage() {
           <div>
             <p className="eyebrow">Portal administrativo</p>
             <h1>Reservas</h1>
-            <p className="muted small">Todas las ventas, de la web y de Booking. Solo lectura.</p>
+            <p className="muted small">Todas las ventas, de la web, la app y Booking. Solo lectura.</p>
+            <p className="muted small" aria-live="polite">Se actualiza sola cada 15 s{refreshedAt ? ` · última: ${formatDateTime(refreshedAt)}` : ''}</p>
           </div>
         </header>
 

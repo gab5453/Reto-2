@@ -3711,3 +3711,21 @@ cierre de puertas −15 min). Para el pasajero que no puede mostrar su pase: el 
   los contenedores arrancando a la vez (el gateway quedó sin arrancar); repetir el script lo levantó y el humo pasó.
 - **Fuera de alcance:** el nombre de la cuenta no es editable en ningún canal (no existe la operación); decidido por el responsable.
 - **Verificación:** app 40 pruebas (8 nuevas), `tsc` y `expo export`; prueba en Expo Go contra la nube por el responsable.
+
+### 07/12 — Reto 3: selector de asientos como la web, panel de reservas en vivo y documentación del Reto 3
+
+- **Pedido:** el responsable vio en el teléfono que «Listo» quedaba debajo de los botones del sistema y que el mapa de asientos no
+  se parecía al de la web; en el panel, las reservas nuevas no aparecían sin recargar. Además, actualizar el cuaderno (semana 12),
+  `DEFENSA.md` y `CRITERIOS.md` para el Reto 3.
+- **App (`SelectorAsientos.tsx`):** el modal se dibuja de borde a borde y tapa la barra de pestañas, pero el pie fijo creía que esa
+  barra seguía reservando el espacio: ahora el modal deja el alto de la barra de estado y el de los botones del sistema. El mapa
+  sigue a `SeatMapPicker` de la web: número de fila a la izquierda, pasillo entre los dos asientos `AISLE`, colores y leyenda de la
+  web (libre, tu elección, tu grupo con iniciales, ocupado, espacio extra); tocar el asiento de un acompañante cambia a ese pasajero.
+- **Panel (web):** `lib/auto-refresh.ts` vuelve a consultar mientras la pestaña está visible y hay conexión. Reservas: la primera
+  página cada 15 s, conservando lo cargado con «Ver más» (`mergeFirstPage`) y respetando los filtros; tablero: indicadores cada
+  30 s. Se descartó una suscripción en el BFF Admin: cambiaría su contrato y el backend para el mismo resultado visible.
+- **Documentación:** `Informacion_General/Cuaderno.md` con la **Semana 12** (interoperabilidad técnica, sintáctica y semántica,
+  normalización y buenas prácticas, con evidencias); `CRITERIOS.md` con los requisitos del Reto 3 (R3-1 a R3-7), interoperabilidad,
+  resiliencia y la guía RDA3; `DEFENSA.md` con el guion del Reto 3 (app, panel en vivo, interoperabilidad) y preguntas nuevas.
+- **Verificación:** app `tsc`, 40 pruebas y `expo export`; web tipos, oxlint y 63 pruebas (2 nuevas). Falta verlo en el teléfono y
+  publicar la web.
