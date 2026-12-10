@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { normalizarMapaAsientos, normalizarOfertas, normalizarPerfil, normalizarVoucher, type Perfil } from '../types';
-import { faltantesPerfil, pasajeroDesdePerfil, pasajerosVacios } from './reglas';
+import { type MapaAsientos, normalizarMapaAsientos, normalizarOfertas, normalizarPerfil, normalizarVoucher, type Perfil } from '../types';
+import { asientosPerdidos, faltantesPerfil, mensajeAsientosPerdidos, pasajeroDesdePerfil, pasajerosVacios, sinPerdidos } from './reglas';
 
 /** M3 (BFF Móvil 1.1.0, APP-D6): asientos, boletos y perfil opcional. */
 describe('mapa de asientos', () => {
@@ -81,5 +81,42 @@ describe('perfil opcional', () => {
     const p = pasajeroDesdePerfil(conContacto, PERFIL);
     expect(p).toMatchObject({ firstName: 'Ana', lastName: 'Paz', documentNumber: '1710034065', birthDate: '1990-05-20', passengerId: vacio!.passengerId, passengerType: vacio!.passengerType });
     expect(p.contact).toEqual({ email: 'compras@empresa.com', phone: '+593987654321' });
+  });
+});
+
+describe('asientos que otro cliente acaba de reservar', () => {
+  const mapa = (asientos: [string, boolean][]): MapaAsientos => ({
+    segmentId: 'SEG-1',
+    filas: [{ fila: 14, asientos: asientos.map(([numero, disponible]) => ({ numero, disponible, caracteristicas: [] })) }],
+  });
+  const etiqueta = (id: string) => ({ 'PAX-1': 'María Torres', 'PAX-2': 'Luis Paz' })[id] ?? id;
+
+  it('detecta solo los asientos elegidos que ahora están ocupados', () => {
+    const elegidos = { 'PAX-1': '14C', 'PAX-2': '14D' };
+    const perdidos = asientosPerdidos(elegidos, mapa([['14C', false], ['14D', true]]));
+    expect(perdidos).toEqual([{ passengerId: 'PAX-1', asiento: '14C' }]);
+    expect(sinPerdidos(elegidos, perdidos)).toEqual({ 'PAX-2': '14D' });
+  });
+
+  it('un asiento que ya no aparece en el mapa también se pierde; un mapa vacío no quita nada', () => {
+    expect(asientosPerdidos({ 'PAX-1': '30A' }, mapa([['14C', true]]))).toEqual([{ passengerId: 'PAX-1', asiento: '30A' }]);
+    expect(asientosPerdidos({ 'PAX-1': '14C' }, { segmentId: '', filas: [] })).toEqual([]);
+    expect(asientosPerdidos({}, mapa([['14C', false]]))).toEqual([]);
+  });
+
+  it('arma el aviso en singular y en plural, con el vuelo si hay varios tramos', () => {
+    expect(mensajeAsientosPerdidos([{ passengerId: 'PAX-1', asiento: '14C' }], etiqueta)).toBe(
+      'El asiento 14C de María Torres ya fue reservado por otro cliente. Elige otro.',
+    );
+    expect(
+      mensajeAsientosPerdidos(
+        [
+          { passengerId: 'PAX-1', asiento: '14C' },
+          { passengerId: 'PAX-2', asiento: '14D' },
+        ],
+        etiqueta,
+        'EA100',
+      ),
+    ).toBe('Los asientos 14C (María Torres) y 14D (Luis Paz) del vuelo EA100 ya fueron reservados por otros clientes. Elige otros.');
   });
 });

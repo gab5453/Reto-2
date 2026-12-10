@@ -1,4 +1,4 @@
-import type { Dinero, PasajeroReserva, Pasajeros, Perfil, Voucher } from '../types';
+import type { Dinero, MapaAsientos, PasajeroReserva, Pasajeros, Perfil, Voucher } from '../types';
 
 /**
  * Reglas que la app REFLEJA para no ofrecer un botón que va a fallar (guía RDA3 §6). La última palabra la tiene siempre el
@@ -239,6 +239,44 @@ export function pasajeroDesdePerfil(pasajero: PasajeroReserva, perfil: Perfil): 
     gender: perfil.gender,
     contact: { email: pasajero.contact.email || perfil.contact.email, phone: pasajero.contact.phone || perfil.contact.phone },
   };
+}
+
+// ------------------------------------------------------------------------------------------------- asientos ya reservados
+
+export interface AsientoPerdido {
+  passengerId: string;
+  asiento: string;
+}
+
+/**
+ * Asientos elegidos (passengerId → asiento) que el mapa nuevo ya da por ocupados: otro cliente los reservó mientras este elegía.
+ * Elegir no aparta el asiento (solo se valida al reservar, `SEAT_TAKEN`), por eso la app vuelve a mirar el mapa y los quita.
+ * Un asiento que ya no aparece en el mapa también se pierde. Un mapa vacío (sin cabina o respuesta rara) no quita nada.
+ */
+export function asientosPerdidos(elegidos: Record<string, string>, mapa: MapaAsientos): AsientoPerdido[] {
+  const disponibles = new Map<string, boolean>();
+  for (const fila of mapa.filas) for (const a of fila.asientos) disponibles.set(a.numero, a.disponible);
+  if (!disponibles.size) return [];
+  return Object.entries(elegidos)
+    .filter(([, asiento]) => disponibles.get(asiento) !== true)
+    .map(([passengerId, asiento]) => ({ passengerId, asiento }));
+}
+
+/** Quita de la elección los asientos perdidos. */
+export function sinPerdidos(elegidos: Record<string, string>, perdidos: AsientoPerdido[]): Record<string, string> {
+  const fuera = new Set(perdidos.map((p) => p.passengerId));
+  return Object.fromEntries(Object.entries(elegidos).filter(([passengerId]) => !fuera.has(passengerId)));
+}
+
+/** «El asiento 14C de María Torres ya fue reservado por otro cliente. Elige otro.» (en plural si son varios). */
+export function mensajeAsientosPerdidos(perdidos: AsientoPerdido[], etiquetaDe: (passengerId: string) => string, vuelo?: string): string {
+  const en = vuelo ? ` del vuelo ${vuelo}` : '';
+  if (perdidos.length === 1) {
+    const p = perdidos[0]!;
+    return `El asiento ${p.asiento}${en} de ${etiquetaDe(p.passengerId)} ya fue reservado por otro cliente. Elige otro.`;
+  }
+  const lista = perdidos.map((p) => `${p.asiento} (${etiquetaDe(p.passengerId)})`);
+  return `Los asientos ${lista.slice(0, -1).join(', ')} y ${lista.at(-1)}${en} ya fueron reservados por otros clientes. Elige otros.`;
 }
 
 // --------------------------------------------------------------------------------------------------------------- formatos

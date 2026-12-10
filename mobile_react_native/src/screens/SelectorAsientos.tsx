@@ -1,9 +1,11 @@
 import { BottomTabBarHeightContext } from '@react-navigation/bottom-tabs';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FlatList, Modal, Pressable, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { mensajeDeError } from '../api/client';
 import { obtenerAsientos } from '../api/movil';
+import { SONDEO_ASIENTOS_MS } from '../config';
+import { asientosPerdidos, mensajeAsientosPerdidos, sinPerdidos } from '../lib/reglas';
 import type { Asiento, MapaAsientos } from '../types';
 import { Aviso, Boton, Cargando, COLOR, estilos, PieFijo } from '../ui/componentes';
 import { nombreCabina } from './DetalleScreen';
@@ -28,8 +30,9 @@ const iniciales = (nombre: string) =>
  * Elegir asiento (OPCIONAL, APP-D6), igual que en la web (`SeatMapPicker`): número de fila a la izquierda, el pasillo entre los
  * dos asientos de pasillo, y los mismos colores (libre, tu elección, tu grupo con sus iniciales, ocupado y espacio extra). Mapa
  * de UN tramo, solo de la cabina comprada. Nada se reserva aquí: los asientos viajan en `assignedSeats` al reservar y la saga
- * los valida ANTES de cobrar (`SEAT_TAKEN`: se elige otro). Los infantes viajan en brazos y no aparecen. Sin elegir, se asigna
- * uno en el check-in.
+ * los valida ANTES de cobrar (`SEAT_TAKEN`: se elige otro). Para no enterarse recién al pagar, el mapa se vuelve a pedir cada
+ * 5 s mientras el selector está abierto: lo que otro cliente acaba de reservar se pinta ocupado y, si era un asiento elegido,
+ * se quita con un aviso. Los infantes viajan en brazos y no aparecen. Sin elegir, se asigna uno en el check-in.
  */
 export function SelectorAsientos({ visible, offerId, segmentId, vuelo, cabina, pasajeros, asignados, onListo, onCerrar }: {
   visible: boolean;
@@ -48,27 +51,67 @@ export function SelectorAsientos({ visible, offerId, segmentId, vuelo, cabina, p
   const [error, setError] = useState<string | null>(null);
   const [elegidos, setElegidos] = useState<Record<string, string>>(asignados);
   const [activo, setActivo] = useState(pasajeros[0]?.passengerId ?? '');
+  // «Tu asiento ya fue reservado»: se muestra cuando el sondeo quita un asiento elegido.
+  const [aviso, setAviso] = useState<string | null>(null);
+  // La elección vigente, para compararla con cada mapa nuevo sin reiniciar el sondeo en cada toque.
+  const elegidosActuales = useRef(elegidos);
+  elegidosActuales.current = elegidos;
+  const pidiendo = useRef(false);
 
-  const cargar = useCallback(async () => {
-    setError(null);
-    setMapa(null);
-    try {
-      setMapa(await obtenerAsientos(offerId, segmentId, cabina));
-    } catch (e) {
-      setError(mensajeDeError(e));
-    }
-  }, [offerId, segmentId, cabina]);
+  const etiquetaDe = (passengerId: string) => pasajeros.find((p) => p.passengerId === passengerId)?.etiqueta ?? '';
+  const etiquetas = useRef(etiquetaDe);
+  etiquetas.current = etiquetaDe;
 
-  // Cada vez que se abre: el mapa al día (otros clientes compran) y lo que ya se había elegido.
+  /**
+   * Pide el mapa. La primera vez muestra «cargando»; el sondeo (`silencioso`) solo reemplaza el mapa, sin parpadeo, y si falla
+   * deja el anterior. Si un asiento elegido ahora aparece ocupado (otro cliente lo reservó), se quita con un aviso.
+   */
+  const cargar = useCallback(
+    async (silencioso = false) => {
+      if (pidiendo.current) return;
+      pidiendo.current = true;
+      if (!silencioso) {
+        setError(null);
+        setMapa(null);
+      }
+      try {
+        const nuevo = await obtenerAsientos(offerId, segmentId, cabina);
+        setMapa(nuevo);
+        const perdidos = asientosPerdidos(elegidosActuales.current, nuevo);
+        if (perdidos.length) {
+          const restantes = sinPerdidos(elegidosActuales.current, perdidos);
+          elegidosActuales.current = restantes;
+          setElegidos(restantes);
+          setActivo(perdidos[0]!.passengerId); // el pasajero que se quedó sin asiento elige de nuevo
+          setAviso(mensajeAsientosPerdidos(perdidos, etiquetas.current));
+        }
+      } catch (e) {
+        if (!silencioso) setError(mensajeDeError(e));
+      } finally {
+        pidiendo.current = false;
+      }
+    },
+    [offerId, segmentId, cabina],
+  );
+
+  // Cada vez que se abre: lo que ya se había elegido y el mapa al día (otros clientes compran).
   useEffect(() => {
     if (!visible) return;
+    elegidosActuales.current = asignados;
     setElegidos(asignados);
     setActivo(pasajeros[0]?.passengerId ?? '');
+    setAviso(null);
     void cargar();
-  }, [visible]); // a propósito solo al abrir: no se recarga mientras se elige
+  }, [visible]); // a propósito solo al abrir: el sondeo de abajo mantiene el mapa al día
+
+  // Mientras está abierto: el mapa cada 5 s, para ver al momento los asientos que otros acaban de reservar.
+  useEffect(() => {
+    if (!visible) return;
+    const id = setInterval(() => void cargar(true), SONDEO_ASIENTOS_MS);
+    return () => clearInterval(id);
+  }, [visible, cargar]);
 
   const duenoDe = (numero: string) => Object.entries(elegidos).find(([, n]) => n === numero)?.[0];
-  const etiquetaDe = (passengerId: string) => pasajeros.find((p) => p.passengerId === passengerId)?.etiqueta ?? '';
 
   function tocar(asiento: Asiento) {
     const dueno = duenoDe(asiento.numero);
@@ -83,6 +126,7 @@ export function SelectorAsientos({ visible, offerId, segmentId, vuelo, cabina, p
       return;
     }
     if (!asiento.disponible) return;
+    setAviso(null);
     const nuevos = { ...elegidos, [activo]: asiento.numero };
     setElegidos(nuevos);
     // Pasa al siguiente pasajero que todavía no tiene asiento.
@@ -125,11 +169,16 @@ export function SelectorAsientos({ visible, offerId, segmentId, vuelo, cabina, p
           </View>
 
           <Leyenda grupo={pasajeros.length > 1} />
+          {aviso ? (
+            <View style={{ paddingHorizontal: 16, paddingTop: 6 }} accessibilityLiveRegion="polite">
+              <Aviso texto={aviso} />
+            </View>
+          ) : null}
 
           {error ? (
             <View style={{ padding: 16, gap: 8 }}>
               <Aviso texto={error} />
-              <Boton titulo="Reintentar" secundario onPress={() => void cargar()} />
+              <Boton titulo="Reintentar" secundario onPress={() => void cargar(false)} />
             </View>
           ) : !mapa ? (
             <Cargando />

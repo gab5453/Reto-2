@@ -3742,3 +3742,21 @@ cierre de puertas −15 min). Para el pasajero que no puede mostrar su pase: el 
   se puede subir y quitar el `override`). Web: `dompurify` de `jspdf` (GHSA-hrxw-jjj6-2g2j) → 3.5.0 solo en el lock.
 - **Verificación:** auditorías raíz y web con 0 avisos; `typecheck`; 229 pruebas de gateway, motor GraphQL, BFF y arquitectura;
   web 63 pruebas y build; app `tsc`, 40 pruebas y `expo export`.
+
+### 09/12 — App: los asientos que otro cliente reserva se quitan con un aviso
+
+- **Pedido:** el responsable preguntó si la app revisa la disponibilidad de los asientos mientras el cliente elige; no lo hacía
+  (el mapa se pedía una sola vez al abrir el selector). Si otro cliente reserva el asiento que alguien tenía elegido, la app debe
+  quitarlo y avisar que elija otro.
+- **Cómo:** elegir un asiento no lo retiene; la saga ya rechaza un asiento ocupado (`SEAT_TAKEN`) antes de cobrar. La app ahora lo
+  detecta antes, consultando el mapa con `GET /api/bff/movil/ofertas/{offerId}/asientos` (sin cambios en el backend ni en el contrato, regla RDA3):
+  - `lib/reglas.ts`: `asientosPerdidos` (elegidos que ya no están libres o no existen en el mapa; un mapa vacío no quita nada),
+    `sinPerdidos` y `mensajeAsientosPerdidos` (singular o plural, con el vuelo si hay varios tramos).
+  - `SelectorAsientos.tsx`: con el selector abierto vuelve a pedir el mapa cada **5 s** (`SONDEO_ASIENTOS_MS`, sin borrar el mapa
+    ni mostrar errores en la consulta silenciosa); quita el asiento perdido, pasa a ese pasajero y muestra el aviso.
+  - `ConfirmacionScreen.tsx`: con asientos elegidos, revisa cada **10 s** (`SONDEO_ASIENTOS_CONFIRMACION_MS`), en pausa mientras se
+    paga; y antes de autorizar la tarjeta hace una revisión final: si se perdió un asiento, no cobra y pide elegir otro.
+  - Carga: como máximo 12 consultas por minuto, bajo los límites de 60/min (mapa) y 300/min (general). No es tiempo real: un
+    aviso al instante necesitaría *push* desde el backend.
+- **Verificación:** app `tsc` y 43 pruebas (3 nuevas en `m3.test.ts`). Falta probarlo en el teléfono con dos cuentas y generar un
+  APK nuevo.

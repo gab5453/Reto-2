@@ -55,6 +55,8 @@ desktop.ini
 
 # Material del curso (solo referencia local; no se publica en el repositorio público)
 Informacion_General/*.pdf
+# Excepción: el informe técnico es nuestro y sí se publica.
+!Informacion_General/Informe_Tecnico_EcoAirlines.pdf
 # El material del curso tampoco se publica si se guarda junto a los planes (repositorio público).
 PLAN/*.pdf
 

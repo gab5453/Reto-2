@@ -2,11 +2,27 @@ import * as Crypto from 'expo-crypto';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Switch, Text, View } from 'react-native';
 import { codigoDeError, mensajeDeError, operacionRechazada } from '../api/client';
-import { crearReserva, obtenerPerfil, retenerOferta } from '../api/movil';
+import { crearReserva, obtenerAsientos, obtenerPerfil, retenerOferta } from '../api/movil';
 import { autorizarPago, type IntentoPago, intentoPara, type Tarjeta as DatosTarjeta, tarjetasDePrueba } from '../api/pagos';
 import { useSesion } from '../auth/SesionContext';
 import { type Intencion, intencionPara } from '../lib/idempotencia';
-import { aFechaIso, errorNacimiento, faltantesPasajero, type FechasViaje, formatoDinero, formatoFechaLarga, pasajeroDesdePerfil, pasajerosVacios, rangoNacimiento, restarAnios, segundosHasta } from '../lib/reglas';
+import { SONDEO_ASIENTOS_CONFIRMACION_MS } from '../config';
+import {
+  aFechaIso,
+  asientosPerdidos,
+  errorNacimiento,
+  faltantesPasajero,
+  type FechasViaje,
+  formatoDinero,
+  formatoFechaLarga,
+  mensajeAsientosPerdidos,
+  pasajeroDesdePerfil,
+  pasajerosVacios,
+  rangoNacimiento,
+  restarAnios,
+  segundosHasta,
+  sinPerdidos,
+} from '../lib/reglas';
 import type { PropsDe } from '../navigation/AppNavigator';
 import type { Hold, PasajeroReserva, Perfil } from '../types';
 import { Aviso, Boton, Campo, CampoFecha, Cargando, COLOR, estilos, Opciones, PieFijo, Tarjeta, useRellenoInferior } from '../ui/componentes';
@@ -56,6 +72,11 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
   // Asientos (opcional): segmentId → passengerId → asiento.
   const [asientos, setAsientos] = useState<Record<string, Record<string, string>>>({});
   const [eligiendo, setEligiendo] = useState<{ segmentId: string; vuelo: string; cabina: string } | null>(null);
+  // «Tu asiento ya fue reservado»: lo pone el sondeo de asientos (o la revisión antes de pagar) al quitar uno.
+  const [avisoAsientos, setAvisoAsientos] = useState<string | null>(null);
+  const asientosActuales = useRef(asientos);
+  asientosActuales.current = asientos;
+  const revisandoAsientos = useRef(false);
   const [tarjeta, setTarjeta] = useState<DatosTarjeta>({ titular: '', numero: '', mes: 12, anio: new Date().getFullYear() + 2, cvv: '' });
   const [faltan, setFaltan] = useState<string[]>([]);
   const [procesando, setProcesando] = useState(false);
@@ -115,6 +136,49 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
   // Los infantes viajan en brazos: no tienen asiento.
   const conAsientoPropio = lista.filter((p) => p.passengerType !== 'INFANT').map((p, i) => ({ passengerId: p.passengerId, etiqueta: `${p.firstName} ${p.lastName}`.trim() || `Pasajero ${i + 1}` }));
   const asientosDe = (p: PasajeroReserva) => tramos.flatMap((t) => (asientos[t.segmentId]?.[p.passengerId] ? [{ segmentId: t.segmentId, seatNumber: asientos[t.segmentId]![p.passengerId]! }] : []));
+  const hayAsientos = Object.values(asientos).some((porPasajero) => Object.keys(porPasajero).length > 0);
+  const datosAsientos = useRef({ tramos, conAsientoPropio });
+  datosAsientos.current = { tramos, conAsientoPropio };
+
+  /**
+   * Vuelve a mirar el mapa de cada tramo donde se eligió asiento y quita los que otro cliente ya reservó (elegir no los aparta).
+   * Devuelve true si quitó alguno. Si el mapa no llega, no quita nada: la saga igual valida al reservar (`SEAT_TAKEN`).
+   */
+  const revisarAsientos = useCallback(async (): Promise<boolean> => {
+    // Si ya hay una revisión en curso (el sondeo), se espera y se hace otra con los datos de ahora (la de antes de pagar).
+    while (revisandoAsientos.current) await new Promise((r) => setTimeout(r, 100));
+    revisandoAsientos.current = true;
+    try {
+      const { tramos: lista, conAsientoPropio: personas } = datosAsientos.current;
+      const etiquetaDe = (id: string) => personas.find((p) => p.passengerId === id)?.etiqueta ?? 'un pasajero';
+      const avisos: string[] = [];
+      for (const t of lista) {
+        const elegidos = asientosActuales.current[t.segmentId];
+        if (!elegidos || !Object.keys(elegidos).length) continue;
+        const mapa = await obtenerAsientos(oferta.offerId, t.segmentId, t.cabina).catch(() => null);
+        if (!mapa) continue;
+        const perdidos = asientosPerdidos(asientosActuales.current[t.segmentId] ?? {}, mapa);
+        if (!perdidos.length) continue;
+        const restantes = sinPerdidos(asientosActuales.current[t.segmentId] ?? {}, perdidos);
+        asientosActuales.current = { ...asientosActuales.current, [t.segmentId]: restantes };
+        setAsientos((prev) => ({ ...prev, [t.segmentId]: sinPerdidos(prev[t.segmentId] ?? {}, perdidos) }));
+        avisos.push(mensajeAsientosPerdidos(perdidos, etiquetaDe, lista.length > 1 ? t.vuelo : undefined));
+      }
+      if (avisos.length) setAvisoAsientos(avisos.join(' '));
+      return avisos.length > 0;
+    } finally {
+      revisandoAsientos.current = false;
+    }
+  }, [oferta.offerId]);
+
+  // Con el selector cerrado y asientos elegidos: revisar cada 10 s (se pausa mientras se paga o se elige).
+  useEffect(() => {
+    if (eligiendo || procesando || !hayAsientos) return;
+    const id = setInterval(() => {
+      if (!enviando.current && !revisandoAsientos.current) void revisarAsientos();
+    }, SONDEO_ASIENTOS_CONFIRMACION_MS);
+    return () => clearInterval(id);
+  }, [eligiendo, procesando, hayAsientos, revisarAsientos]);
 
   async function usarTarjetaDePrueba() {
     try {
@@ -142,6 +206,11 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
     setProcesando(true);
     setError(null);
     try {
+      // Revisión final de los asientos ANTES de autorizar la tarjeta: si otro cliente reservó uno, se elige otro sin cobrar nada.
+      if (hayAsientos && (await revisarAsientos())) {
+        setError('Uno de los asientos que elegiste ya fue reservado. Elige otro (o quítalo) y vuelve a pagar.');
+        return;
+      }
       if (!referenciaPago.current) {
         const datos = { ...tarjeta, numero: tarjeta.numero.replace(/\D/g, '') };
         intentoPago.current = intentoPara(intentoPago.current, datos, hold.total);
@@ -262,7 +331,15 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
             {tramos.map((t) => {
               const elegidos = Object.values(asientos[t.segmentId] ?? {});
               return (
-                <Pressable key={t.segmentId} accessibilityRole="button" onPress={() => setEligiendo(t)} style={[estilos.entre, { paddingVertical: 8 }]}>
+                <Pressable
+                  key={t.segmentId}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setAvisoAsientos(null);
+                    setEligiendo(t);
+                  }}
+                  style={[estilos.entre, { paddingVertical: 8 }]}
+                >
                   <Text style={estilos.texto}>{t.vuelo}</Text>
                   <Text style={{ color: COLOR.primario, fontWeight: '600' }}>{elegidos.length ? elegidos.join(', ') : 'Elegir'}</Text>
                 </Pressable>
@@ -316,6 +393,11 @@ export default function ConfirmacionScreen({ route, navigation }: PropsDe<'Confi
 
       </ScrollView>
       <PieFijo>
+        {avisoAsientos ? (
+          <View accessibilityLiveRegion="polite">
+            <Aviso texto={avisoAsientos} />
+          </View>
+        ) : null}
         {error ? <Aviso texto={error} /> : null}
         <Boton titulo={`Pagar ${formatoDinero(hold?.total ?? null)} y reservar`} onPress={() => void confirmar()} cargando={procesando} deshabilitado={vencido} />
       </PieFijo>
