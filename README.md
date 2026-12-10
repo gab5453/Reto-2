@@ -3,7 +3,8 @@
 Aerolínea ficticia con identidad ecológica, integrada con **Booking Prototipo** mediante el **contrato de Vuelos v2** del grupo.
 Proyecto académico de *Integración de Sistemas*: microservicios en TypeScript que integran **REST, gRPC, SOAP, GraphQL y mensajería
 con CloudEvents**, con un **BFF por tipo de cliente** (Booking, web, panel y app móvil), sagas, observabilidad de punta a punta, una
-web progresiva (PWA) y una **app React Native** (Reto 3), desplegados en Azure.
+web progresiva (PWA) y una **app React Native** (Reto 3). Estuvo desplegado en Azure hasta el fin del semestre; hoy se ejecuta
+en local.
 
 > EcoAirlines es ficticia: vuelos, precios y cifras ambientales son ilustrativos. La versión 1 (monolito en 4 capas, Reto 1) se
 > retiró en V2.21: su documentación está en [`historico/reto1/`](historico/reto1) y su código en el commit `7cdd384`.
@@ -11,21 +12,20 @@ web progresiva (PWA) y una **app React Native** (Reto 3), desplegados en Azure.
 **Autor:** Gabriel Alejandro Vasconez Aveiga · **Equipo:** 5 (NODE_VUE_EQ5) · **Repositorio:** https://github.com/gab5453/Reto-2
 (rama `feature/v2-microservicios`).
 
-## En línea (Azure)
+## Estado: proyecto académico terminado (sin despliegue en la nube)
 
-| | URL |
-|---|-----|
-| **Web** (PWA: compra, «Mis viajes», check-in, administración) | https://nice-hill-090e19c10.1.azurestaticapps.net |
-| **App móvil** (Android) | APK compilado con EAS (ver [App móvil](#app-móvil-reto-3)) |
-| **API del contrato v2** (la usa Booking) | https://ecoairlines-reto2.northcentralus.cloudapp.azure.com/api/v2/vuelos/health |
-| **BFF Móvil** (la usa la app) | https://ecoairlines-reto2.northcentralus.cloudapp.azure.com/api/bff/movil/aeropuertos |
-| **Swagger** del contrato v2 | https://ecoairlines-reto2.northcentralus.cloudapp.azure.com/api/docs/ |
-| **Grafana** (con usuario y contraseña) | https://ecoairlines-reto2.northcentralus.cloudapp.azure.com/grafana/ |
+El proyecto **se dio por terminado al cerrar el semestre**, así que el **10/12/2026 se borraron todos los recursos de Azure**
+(la VM con los servicios y sus bases de datos, la web publicada y las apps del Reto 1), para que no generen ningún cobro. Las URL
+públicas que aparecen en los documentos históricos (`*.azurestaticapps.net`, `ecoairlines-reto2.northcentralus.cloudapp.azure.com`)
+**ya no existen**.
 
-La VM se apaga a las 23:00 de Ecuador para cuidar el crédito: encenderla según [`DESPLIEGUE_AZURE.md`](DESPLIEGUE_AZURE.md) §5.
+El código completo sigue en este repositorio y **todo funciona en local con Docker** (ver [Puesta en marcha](#puesta-en-marcha-local)).
+Cómo estuvo desplegado y cuánto costaba queda documentado en [`DESPLIEGUE_AZURE.md`](DESPLIEGUE_AZURE.md), por si se quiere
+volver a publicar.
+
 Tarjeta de prueba: `4242 4242 4242 4242` (botón «Usar tarjeta de prueba» en el pago, en la web y en la app).
 
-**Usuarios de prueba** (en local y en la nube; es un proyecto académico):
+**Usuarios de prueba** (en local; es un proyecto académico):
 
 | Rol | Correo | Contraseña |
 |-----|--------|------------|
@@ -58,7 +58,7 @@ Requisitos: **Node.js 24**, npm y **Docker Desktop** (conviene limitar su memori
 ```bash
 npm ci                     # dependencias de todos los servicios (workspaces)
 npm run infra:up           # servicios, PostgreSQL, RabbitMQ, observabilidad y Booking simulado
-# Una vez, en una base nueva: publica el horario con la saga del ESB (el mismo script de la nube)
+# Una vez, en una base nueva: publica el horario con la saga del ESB
 docker compose -f infra/docker-compose.yml exec -T -e ADMIN_PASSWORD=EcoAdmin2026 esb node --input-type=module < scripts/cloud/publicar-horario.mjs
 
 cd ecoairlines-web && npm ci && npm run dev   # web en http://localhost:5173
@@ -84,14 +84,17 @@ reservar con pago, elegir asiento, mis reservas, voucher con QR, check-in, cance
 Mientras el cliente elige, la app vuelve a consultar el mapa de asientos (cada 5 s en el selector y cada 10 s en la confirmación,
 y una vez más antes de cobrar): si otro cliente reservó un asiento elegido, lo quita y avisa que elija otro. La garantía final
 la da Offers (índice único por asiento y `SEAT_TAKEN` antes de cobrar).
-Es un proyecto aparte, con sus propias dependencias, y se prueba contra la nube (la VM debe estar encendida).
+Es un proyecto aparte, con sus propias dependencias. Sin la nube, se prueba en un **emulador de Android** contra el entorno
+local: en `mobile_react_native/.env`, `EXPO_PUBLIC_API_URL=http://10.0.2.2:8088/api/bff/movil`,
+`EXPO_PUBLIC_PAYMENT_API_URL=http://10.0.2.2:4010` y la clave pública de desarrollo de la Payment API (`10.0.2.2` es la laptop
+vista desde el emulador). Un teléfono físico no alcanza el gateway local, que solo escucha en `127.0.0.1` (APP-D2).
 
 ```bash
 cd mobile_react_native                                 # todos los comandos, dentro de esta carpeta
 npm ci
 npx tsc --noEmit && npm test                          # tipos y 43 pruebas de reglas y normalizadores
 npx expo start                                        # escanear el QR con Expo Go
-npx eas-cli@27.10.0 build -p android --profile preview  # APK (versión fijada; la clave pública de pagos va como variable de EAS)
+npx eas-cli@27.10.0 build -p android --profile preview  # APK (versión fijada; apuntaba a la nube, que ya no existe)
 ```
 
 Detalle (variables `EXPO_PUBLIC_*`, EAS y el lock de dependencias): [`mobile_react_native/README.md`](mobile_react_native/README.md).
@@ -112,7 +115,7 @@ cd ecoairlines-web && npm run lint && npm run build
 - **Contratos primero:** todo contrato está en [`contract/`](contract); los del grupo (`vuelos-openapi-v2.yaml`,
   `booking-inventory.proto`) no se modifican.
 - **CI (GitHub Actions):** tipos, lint, auditoría de dependencias, pruebas con PostgreSQL y RabbitMQ reales, Pact, Playwright y la
-  web. Si pasa, se construyen las imágenes ARM64 y se despliegan con `scripts/cloud/desplegar-imagenes.sh <host> <commit>`.
+  web. El despliegue a la VM (`scripts/cloud/desplegar-imagenes.sh`) quedó sin destino desde el 10/12/2026.
 - La app no está en la CI: se verifica en local (tipos y pruebas) y la compila EAS.
 
 ## Documentos
@@ -123,7 +126,7 @@ cd ecoairlines-web && npm run lint && npm run build
 | [`EVENTOS.md`](EVENTOS.md) | CloudEvents, bus RabbitMQ, webhooks a Booking, eventos entrantes y stock |
 | [`CRITERIOS.md`](CRITERIOS.md) | Cada requisito de los Retos 2 y 3 con su evidencia y estado |
 | [`DEFENSA.md`](DEFENSA.md) | Guía de la defensa del Reto 3: checklist, demostración paso a paso, preguntas probables y limitaciones |
-| [`DESPLIEGUE_AZURE.md`](DESPLIEGUE_AZURE.md) | La nube: costos, encender y apagar, desplegar, secretos, problemas frecuentes |
+| [`DESPLIEGUE_AZURE.md`](DESPLIEGUE_AZURE.md) | Cómo estuvo desplegado en Azure (retirado el 10/12/2026): costos, despliegue, secretos y problemas frecuentes |
 | [`PASOS_FINALES.md`](PASOS_FINALES.md) | Recursos que consume el sistema, hospedaje (decidido: Azure) y pendientes |
 | [`PLAN/PLAN.md`](PLAN/PLAN.md) | Plan por fases y **registro de decisiones D1–D62** |
 | [`PLAN/PLAN_RETO3_BFF.md`](PLAN/PLAN_RETO3_BFF.md) | Los 4 BFF (D58–D62) |
@@ -137,6 +140,6 @@ cd ecoairlines-web && npm run lint && npm run build
 
 ## Flujo de trabajo
 
-1. Cada fase se propone, se aprueba, se implementa y se verifica (pruebas, navegador, teléfono y nube), y se registra en `CAMBIOS.md`.
+1. Cada fase se propuso, se aprobó, se implementó y se verificó (pruebas, navegador, teléfono y nube), y quedó registrada en `CAMBIOS.md`.
 2. Los contratos del grupo **no se modifican**: las dudas van a `HALLAZGOS.md` (serie BKG).
 3. Gemini audita cada fase; el responsable aprueba antes de cada commit.

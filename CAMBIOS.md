@@ -3760,3 +3760,13 @@ cierre de puertas −15 min). Para el pasajero que no puede mostrar su pase: el 
     aviso al instante necesitaría *push* desde el backend.
 - **Verificación:** app `tsc` y 43 pruebas (3 nuevas en `m3.test.ts`). Falta probarlo en el teléfono con dos cuentas y generar un
   APK nuevo.
+
+### 10/12 — Fin del proyecto académico: se retira el despliegue en Azure
+
+- **Pedido:** terminado el semestre, el responsable pidió borrar todo lo publicado en Azure para no arriesgar cobros; el proyecto
+  queda solo en local.
+- **Hecho:** se borraron los 4 grupos de recursos (`rg-ecoairlines-reto2` con la VM, su disco, IP, red y bases de datos;
+  `rg-ecoairlines` con la web publicada y las apps del Reto 1; `DefaultResourceGroup-EUS2` y `NetworkWatcherRG`). Queda solo el
+  presupuesto `presupuestodereto` (alertas, sin costo). README y `DESPLIEGUE_AZURE.md` explican el retiro y cómo usar el
+  proyecto en local (la app, en un emulador de Android con `10.0.2.2`).
+- **Verificación:** `az group list` y `az resource list` vacíos.

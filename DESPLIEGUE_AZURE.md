@@ -1,5 +1,9 @@
 # DESPLIEGUE_AZURE — EcoAirlines en Azure
 
+> **Retirado el 10/12/2026.** El proyecto académico terminó con el semestre y se borraron todos los recursos de Azure (los
+> grupos `rg-ecoairlines-reto2`, `rg-ecoairlines`, `DefaultResourceGroup-EUS2` y `NetworkWatcherRG`) para evitar cobros. Esta
+> guía queda como registro de cómo estuvo desplegado y como receta por si se vuelve a publicar.
+
 Guía de lo que está desplegado en Azure, cuánto cuesta y cómo encenderlo, apagarlo, actualizarlo y repararlo. Estado al
 **02/11/2026** (fase V2.20, decisiones D48 y D50 de `PLAN/PLAN.md`).
 
